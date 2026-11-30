@@ -33,11 +33,8 @@ export async function requireUser(next?: string): Promise<CurrentUser> {
   return user;
 }
 
-/** Project ids are cuids; reject anything else before touching the database. */
-const PROJECT_ID = /^c[a-z0-9]{20,32}$/;
-export function isProjectId(value: unknown): value is string {
-  return typeof value === "string" && PROJECT_ID.test(value);
-}
+import { isProjectId } from "@/lib/projects";
+export { isProjectId };
 
 export class AccessError extends Error {
   constructor(public readonly reason: "unauthenticated" | "not_found" | "forbidden") {

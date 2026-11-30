@@ -3,6 +3,7 @@
 import {
   Check,
   ChevronRight,
+  GitBranch,
   Globe,
   Link2,
   LoaderCircle,
@@ -11,6 +12,7 @@ import {
   PanelLeft,
   PanelRight,
   Play,
+  Search,
   Share2,
   Square,
   UserPlus,
@@ -40,9 +42,13 @@ export function Toolbar({
   branch,
   peers,
   explorerOpen,
+  searchOpen,
+  gitOpen,
   bottomOpen,
   collabOpen,
   onToggleExplorer,
+  onToggleSearch,
+  onToggleGit,
   onToggleBottom,
   onToggleCollab,
   onInvite,
@@ -60,9 +66,13 @@ export function Toolbar({
   branch: string;
   peers: WorkspacePeer[];
   explorerOpen: boolean;
+  searchOpen?: boolean;
+  gitOpen?: boolean;
   bottomOpen: boolean;
   collabOpen: boolean;
   onToggleExplorer: () => void;
+  onToggleSearch?: () => void;
+  onToggleGit?: () => void;
   onToggleBottom: () => void;
   onToggleCollab: () => void;
   onInvite: () => void;
@@ -93,9 +103,21 @@ export function Toolbar({
         <ChevronRight className="hidden h-3.5 w-3.5 shrink-0 text-fg-faint md:block" />
         <span className="truncate font-medium text-fg">{name}</span>
         {badge && <Badge>{badge}</Badge>}
-        <span className="hidden shrink-0 items-center rounded-[5px] bg-raised px-1.5 font-mono text-[11px] leading-[18px] text-fg-subtle sm:inline-flex">
-          {branch}
-        </span>
+        {onToggleGit ? (
+          <button
+            type="button"
+            onClick={onToggleGit}
+            title="Source Control  ⌘⇧G"
+            className="hidden shrink-0 items-center gap-1 rounded-[5px] bg-raised px-1.5 font-mono text-[11px] leading-[18px] text-fg-subtle hover:text-fg hover:bg-hover transition-colors sm:inline-flex cursor-pointer"
+          >
+            <GitBranch className="h-3 w-3 text-primary" />
+            <span>{branch}</span>
+          </button>
+        ) : (
+          <span className="hidden shrink-0 items-center rounded-[5px] bg-raised px-1.5 font-mono text-[11px] leading-[18px] text-fg-subtle sm:inline-flex">
+            {branch}
+          </span>
+        )}
       </nav>
 
       <div className="ml-auto flex items-center gap-1 sm:gap-1.5">
@@ -110,9 +132,19 @@ export function Toolbar({
         </button>
 
         <div className="hidden items-center gap-px sm:flex" role="group" aria-label="Panels">
-          <IconButton label="Explorer  ⌘B" size="sm" active={explorerOpen} aria-pressed={explorerOpen} onClick={onToggleExplorer}>
+          <IconButton label="Explorer  ⌘B" size="sm" active={explorerOpen && !searchOpen && !gitOpen} aria-pressed={explorerOpen && !searchOpen && !gitOpen} onClick={onToggleExplorer}>
             <PanelLeft className="h-[15px] w-[15px]" />
           </IconButton>
+          {onToggleSearch && (
+            <IconButton label="Search  ⌘⇧F" size="sm" active={searchOpen} aria-pressed={searchOpen} onClick={onToggleSearch}>
+              <Search className="h-[15px] w-[15px]" />
+            </IconButton>
+          )}
+          {onToggleGit && (
+            <IconButton label="Source Control  ⌘⇧G" size="sm" active={gitOpen} aria-pressed={gitOpen} onClick={onToggleGit}>
+              <GitBranch className="h-[15px] w-[15px]" />
+            </IconButton>
+          )}
           <IconButton label="Panel  ⌘J" size="sm" active={bottomOpen} aria-pressed={bottomOpen} onClick={onToggleBottom}>
             <PanelBottom className="h-[15px] w-[15px]" />
           </IconButton>
@@ -121,9 +153,19 @@ export function Toolbar({
           </IconButton>
         </div>
 
-        <IconButton label="Files" className="sm:hidden" active={explorerOpen} onClick={onToggleExplorer}>
+        <IconButton label="Files" className="sm:hidden" active={explorerOpen && !searchOpen && !gitOpen} onClick={onToggleExplorer}>
           <PanelLeft className="h-4 w-4" />
         </IconButton>
+        {onToggleSearch && (
+          <IconButton label="Search" className="sm:hidden" active={searchOpen} onClick={onToggleSearch}>
+            <Search className="h-4 w-4" />
+          </IconButton>
+        )}
+        {onToggleGit && (
+          <IconButton label="Source Control" className="sm:hidden" active={gitOpen} onClick={onToggleGit}>
+            <GitBranch className="h-4 w-4" />
+          </IconButton>
+        )}
         <IconButton label="People & call" className="sm:hidden" active={collabOpen} onClick={onToggleCollab}>
           <Users className="h-4 w-4" />
         </IconButton>

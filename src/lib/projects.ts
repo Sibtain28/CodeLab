@@ -28,13 +28,24 @@ export type Visibility = (typeof VISIBILITIES)[number];
 export const PROJECT_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
 export const PROJECT_DESCRIPTION_MAX = 280;
 
+/** Project IDs are cuids: 21–33 chars starting with 'c'. */
+export const PROJECT_ID_PATTERN = /^c[a-z0-9]{20,32}$/;
+export function isProjectId(value: unknown): value is string {
+  return typeof value === "string" && PROJECT_ID_PATTERN.test(value);
+}
+
 /**
  * File paths: relative, `/`-separated, no empty or dot segments.
  * Letters, digits, `.`, `_`, `-` per segment.
  */
 export const FILE_PATH_MAX = 200;
-const SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,64}$/;
+export const SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,64}$/;
 export function isValidFilePath(path: string) {
+  if (!path || path.length > FILE_PATH_MAX) return false;
+  return path.split("/").every((s) => SEGMENT.test(s));
+}
+
+export function isValidFolderPath(path: string) {
   if (!path || path.length > FILE_PATH_MAX) return false;
   return path.split("/").every((s) => SEGMENT.test(s));
 }

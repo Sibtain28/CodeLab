@@ -922,7 +922,7 @@ except OSError as e:
         executionId,
         language: "Python",
         files: {
-          "main.py": "print('loop starting')\nwhile True:\n    pass\n",
+          "main.py": "print('loop starting', flush=True)\nwhile True:\n    pass\n",
         },
         entrypoint: "main.py",
         timeoutMs: 1500,

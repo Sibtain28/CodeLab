@@ -10,6 +10,13 @@ import {
   waitForExecutionStart,
   MAX_CONCURRENT_EXECUTIONS,
 } from "./docker";
+import {
+  createDevTerminalSession,
+  listProjectDevSessions,
+  closeDevTerminalSession,
+  attachDevTerminalSocket,
+  getDevSession,
+} from "./dev-session";
 import { verifyTerminalToken } from "./token";
 import type { RunRequest, StopRequest, HealthResponse } from "./types";
 
@@ -200,6 +207,88 @@ export function createRunnerServer() {
       return;
     }
 
+    // Dev Environment Terminal Session Endpoints
+    if (req.method === "POST" && url.pathname === "/dev/session/create") {
+      if (!verifyRunnerAuth(req)) {
+        return sendJson(res, 401, { ok: false, error: "Unauthorized runner request." });
+      }
+      try {
+        const body = await readBody<{
+          projectId: string;
+          userId?: string;
+          title?: string;
+          sessionId?: string;
+          cols?: number;
+          rows?: number;
+        }>(req);
+        if (!body.projectId) {
+          return sendJson(res, 400, { ok: false, error: "Missing projectId." });
+        }
+        const session = await createDevTerminalSession({
+          ...body,
+          userId: body.userId || "developer",
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          session: {
+            sessionId: session.sessionId,
+            title: session.title,
+            createdAt: session.createdAt,
+          },
+        });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+    }
+
+    if (req.method === "GET" && url.pathname === "/dev/session/list") {
+      if (!verifyRunnerAuth(req)) {
+        return sendJson(res, 401, { ok: false, error: "Unauthorized runner request." });
+      }
+      const projectId = url.searchParams.get("projectId");
+      if (!projectId) {
+        return sendJson(res, 400, { ok: false, error: "Missing projectId." });
+      }
+      const sessions = listProjectDevSessions(projectId);
+      return sendJson(res, 200, { ok: true, sessions });
+    }
+
+    if (req.method === "POST" && url.pathname === "/dev/session/close") {
+      if (!verifyRunnerAuth(req)) {
+        return sendJson(res, 401, { ok: false, error: "Unauthorized runner request." });
+      }
+      try {
+        const body = await readBody<{ sessionId: string }>(req);
+        if (!body.sessionId) {
+          return sendJson(res, 400, { ok: false, error: "Missing sessionId." });
+        }
+        const closed = closeDevTerminalSession(body.sessionId);
+        return sendJson(res, 200, { ok: true, closed });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/dev/session/rename") {
+      if (!verifyRunnerAuth(req)) {
+        return sendJson(res, 401, { ok: false, error: "Unauthorized runner request." });
+      }
+      try {
+        const body = await readBody<{ sessionId: string; title: string }>(req);
+        if (!body.sessionId || !body.title) {
+          return sendJson(res, 400, { ok: false, error: "Missing sessionId or title." });
+        }
+        const session = getDevSession(body.sessionId);
+        if (!session) {
+          return sendJson(res, 404, { ok: false, error: "Session not found." });
+        }
+        session.title = body.title;
+        return sendJson(res, 200, { ok: true, title: session.title });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+    }
+
     return sendJson(res, 404, { ok: false, error: "Not found." });
   });
 
@@ -210,10 +299,11 @@ export function createRunnerServer() {
     try {
       const url = new URL(req.url ?? "/", "http://localhost");
       const token = url.searchParams.get("token");
+      const sessionId = url.searchParams.get("sessionId");
       const executionId = url.searchParams.get("executionId");
 
-      if (!token || !executionId) {
-        ws.send(JSON.stringify({ type: "error", error: "Missing token or executionId." }));
+      if (!token || (!executionId && !sessionId)) {
+        ws.send(JSON.stringify({ type: "error", error: "Missing token or session identifier." }));
         ws.close(4401, "Unauthorized");
         return;
       }
@@ -226,24 +316,48 @@ export function createRunnerServer() {
         return;
       }
 
-      if (claims.executionId !== executionId) {
-        ws.send(JSON.stringify({ type: "error", error: "Token execution ID mismatch." }));
-        ws.close(4403, "Forbidden");
+      // 1. Persistent Dev Environment Terminal Session
+      if (sessionId) {
+        if (claims.sessionId && claims.sessionId !== sessionId) {
+          ws.send(JSON.stringify({ type: "error", error: "Token session ID mismatch." }));
+          ws.close(4403, "Forbidden");
+          return;
+        }
+
+        const result = attachDevTerminalSocket(sessionId, ws, {
+          userId: claims.uid,
+          isProjectOwner: claims.isProjectOwner,
+        });
+
+        if (!result.ok) {
+          const code = result.error?.startsWith("Forbidden") ? 4403 : 4404;
+          ws.send(JSON.stringify({ type: "error", error: result.error }));
+          ws.close(code, result.error);
+          return;
+        }
         return;
       }
 
-      // Attach WebSocket to active execution
-      const result = attachTerminalSocket(executionId, ws, {
-        projectId: claims.pid,
-        userId: claims.uid,
-        isProjectOwner: claims.isProjectOwner,
-      });
+      // 2. Short-lived Code Execution Session (Legacy & Run button)
+      if (executionId) {
+        if (claims.executionId !== executionId) {
+          ws.send(JSON.stringify({ type: "error", error: "Token execution ID mismatch." }));
+          ws.close(4403, "Forbidden");
+          return;
+        }
 
-      if (!result.ok) {
-        const code = result.error?.startsWith("Forbidden") ? 4403 : 4404;
-        ws.send(JSON.stringify({ type: "error", error: result.error }));
-        ws.close(code, result.error);
-        return;
+        const result = attachTerminalSocket(executionId, ws, {
+          projectId: claims.pid,
+          userId: claims.uid,
+          isProjectOwner: claims.isProjectOwner,
+        });
+
+        if (!result.ok) {
+          const code = result.error?.startsWith("Forbidden") ? 4403 : 4404;
+          ws.send(JSON.stringify({ type: "error", error: result.error }));
+          ws.close(code, result.error);
+          return;
+        }
       }
     } catch (err) {
       ws.send(JSON.stringify({ type: "error", error: (err as Error).message }));

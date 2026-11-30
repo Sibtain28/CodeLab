@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronRight, Eye, FileCode2, Keyboard, LoaderCircle, TriangleAlert } from "lucide-react";
+import { ChevronRight, Eye, FileCode2, FolderTree, GitBranch, Keyboard, LoaderCircle, Search, TriangleAlert } from "lucide-react";
 import dynamic from "next/dynamic";
 import {
   useCallback,
@@ -13,17 +13,33 @@ import {
 import { LogoMark } from "@/components/brand/logo";
 import { AvatarStack } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import { Modal } from "@/components/ui/modal";
 import { Kbd } from "@/components/ui/primitives";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/cn";
 import { languageFromPath, languageLabel } from "@/lib/highlight";
 import { remoteCursors } from "@/lib/collab/cursors";
 import { hashText } from "@/lib/collab/hash";
+import {
+  openTabInList,
+  closeTabInList,
+  closeOtherTabsInList,
+  closeTabsToRightInList,
+  closeAllTabsInList,
+  getNextTabInList,
+  getPrevTabInList,
+  renameTabInList,
+  renameFolderInTabs,
+} from "@/lib/tabs";
 import type { Problem, WorkspaceMe, WorkspaceMeta, WorkspacePeer } from "@/lib/mock/workspace";
 import { colorFor } from "@/lib/projects";
 import {
   createFile as createFileAction,
+  deleteFile as deleteFileAction,
+  deleteFolder as deleteFolderAction,
   readFile as readFileAction,
+  renameFile as renameFileAction,
+  renameFolder as renameFolderAction,
   saveFile as saveFileAction,
 } from "@/server/actions/files";
 import { useMediaQuery } from "@/lib/use-media-query";
@@ -38,13 +54,18 @@ import { CodeEditor, type EditorCommand, type EditorPeerCursor } from "./code-ed
 import { CollaborationPanel, type CallState } from "./collaboration-panel";
 import { EditorTabs } from "./editor-tabs";
 import { FileExplorer, allFolders } from "./file-explorer";
+import { QuickOpenDialog } from "./quick-open-dialog";
+import { SearchPanel } from "./search-panel";
+import { SourceControlPanel } from "./source-control-panel";
+import DiffViewer from "./diff-viewer";
+import { getFileDiffAction, stageFilesAction, unstageFilesAction } from "@/server/actions/git";
 import { InviteDialog, type PendingInvite } from "./invite-dialog";
 import { ResizeHandle } from "./resize-handle";
 import { StatusBar } from "./status-bar";
 import { Toolbar, type RunState, type Visibility } from "./toolbar";
 import type { LiveCallState } from "./call/live-call";
 import { ProjectInviteDialog } from "./project-invite-dialog";
-import { useCollaboration } from "./use-collaboration";
+import { useCollaboration, type FileMutationEvent } from "./use-collaboration";
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 
@@ -158,9 +179,25 @@ export function WorkspaceIDE({
   const [conflicts, setConflicts] = useState<Record<string, { currentVersion: number }>>({});
   const [tabs, setTabs] = useState<string[]>(initialTabs);
   const [active, setActive] = useState<string | null>(initialTabs[0] ?? null);
+  const [localDirty, setLocalDirty] = useState<Set<string>>(() => new Set());
+  const [pendingClose, setPendingClose] = useState<{
+    targets: string[];
+    dirtyTargets: string[];
+    remainingTabs: string[];
+    nextActive: string | null;
+  } | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(allFolders(Object.keys(initialFiles))));
   const [cursor, setCursor] = useState<{ line: number; col: number } | null>({ line: 1, col: 1 });
-  const [reveal, setReveal] = useState<{ line: number; nonce: number } | null>(null);
+  const [reveal, setReveal] = useState<{ line: number; col?: number; nonce: number } | null>(null);
+  const [quickOpenOpen, setQuickOpenOpen] = useState(false);
+  const [sidebarView, setSidebarView] = useState<"explorer" | "search" | "git">("explorer");
+  const [activeDiff, setActiveDiff] = useState<{
+    path: string;
+    original: string;
+    modified: string;
+    staged?: boolean;
+    commitHash?: string;
+  } | null>(null);
 
   // Layout
   const [explorerOpen, setExplorerOpen] = useState(true);
@@ -221,6 +258,10 @@ export function WorkspaceIDE({
     () => new Set(paths.filter((p) => hashText(files[p]) !== savedHash[p])),
     [paths, files, savedHash],
   );
+  const computedLocalDirty = useMemo(
+    () => new Set([...localDirty].filter((p) => hashText(files[p] ?? "") !== savedHash[p])),
+    [localDirty, files, savedHash],
+  );
 
   // ----- Live collaboration (real projects with a collab server) -----------
   const collabMe = useMemo(
@@ -231,6 +272,106 @@ export function WorkspaceIDE({
     () => tabs.flatMap((path) => (fileIds[path] ? [{ path, fileId: fileIds[path] }] : [])),
     [tabs, fileIds],
   );
+
+  const closeTabRef = useRef(closeTabDirect);
+  useEffect(() => {
+    closeTabRef.current = closeTabDirect;
+  });
+
+  const handleRemoteFileMutation = useCallback((mutation: FileMutationEvent) => {
+    if (mutation.type === "create") {
+      const { path, fileId, version } = mutation;
+      setFiles((f) => (f[path] !== undefined ? f : { ...f, [path]: "" }));
+      setSavedHash((h) => (h[path] ? h : { ...h, [path]: hashText("") }));
+      if (fileId) setFileIds((ids) => ({ ...ids, [path]: fileId }));
+      if (version) setVersions((v) => ({ ...v, [path]: version }));
+      setExpanded((s) => new Set([...s, ...allFolders([path])]));
+    } else if (mutation.type === "delete") {
+      const { path } = mutation;
+      closeTabRef.current(path);
+      setFiles((f) => without(f, path));
+      setSavedHash((h) => without(h, path));
+      setVersions((v) => without(v, path));
+      setFileIds((ids) => without(ids, path));
+      setConflicts((c) => without(c, path));
+    } else if (mutation.type === "rename") {
+      const { oldPath, newPath } = mutation;
+      setFiles((f) => {
+        const content = f[oldPath] ?? "";
+        const next = without(f, oldPath);
+        return { ...next, [newPath]: content };
+      });
+      setSavedHash((h) => {
+        const hash = h[oldPath];
+        const next = without(h, oldPath);
+        return hash ? { ...next, [newPath]: hash } : next;
+      });
+      setVersions((v) => {
+        const ver = v[oldPath];
+        const next = without(v, oldPath);
+        return ver ? { ...next, [newPath]: ver } : next;
+      });
+      setFileIds((ids) => {
+        const id = ids[oldPath];
+        const next = without(ids, oldPath);
+        return id ? { ...next, [newPath]: id } : next;
+      });
+      setConflicts((c) => without(c, oldPath));
+      setTabs((t) => t.map((p) => (p === oldPath ? newPath : p)));
+      setActive((curr) => (curr === oldPath ? newPath : curr));
+      setExpanded((s) => new Set([...s, ...allFolders([newPath])]));
+    } else if (mutation.type === "deleteFolder") {
+      const prefix = `${mutation.folderPath}/`;
+      setFiles((f) => {
+        const next = { ...f };
+        Object.keys(f).forEach((p) => {
+          if (p.startsWith(prefix)) {
+            closeTabRef.current(p);
+            delete next[p];
+          }
+        });
+        return next;
+      });
+      setSavedHash((h) => {
+        const next = { ...h };
+        Object.keys(h).forEach((p) => {
+          if (p.startsWith(prefix)) delete next[p];
+        });
+        return next;
+      });
+      setVersions((v) => {
+        const next = { ...v };
+        Object.keys(v).forEach((p) => {
+          if (p.startsWith(prefix)) delete next[p];
+        });
+        return next;
+      });
+      setFileIds((ids) => {
+        const next = { ...ids };
+        Object.keys(ids).forEach((p) => {
+          if (p.startsWith(prefix)) delete next[p];
+        });
+        return next;
+      });
+    } else if (mutation.type === "renameFolder") {
+      const oldPrefix = `${mutation.oldFolderPath}/`;
+      const newPrefix = `${mutation.newFolderPath}/`;
+      setFiles((f) => {
+        const next = { ...f };
+        Object.keys(f).forEach((oldP) => {
+          if (oldP.startsWith(oldPrefix)) {
+            const newP = oldP.replace(oldPrefix, newPrefix);
+            next[newP] = next[oldP] ?? "";
+            delete next[oldP];
+          }
+        });
+        return next;
+      });
+      setTabs((t) => t.map((p) => (p.startsWith(oldPrefix) ? p.replace(oldPrefix, newPrefix) : p)));
+      setActive((curr) => (curr && curr.startsWith(oldPrefix) ? curr.replace(oldPrefix, newPrefix) : curr));
+    }
+  }, []);
+
   const collab = useCollaboration({
     url: persistence?.collabUrl ?? null,
     knownProblem: persistence?.collabProblem ?? null,
@@ -238,6 +379,7 @@ export function WorkspaceIDE({
     me: collabMe,
     openFiles,
     activePath: active,
+    onFileMutation: handleRemoteFileMutation,
     onText: (path, text) => setFiles((f) => (f[path] === text ? f : { ...f, [path]: text })),
     onSaved: (path, marker) => {
       setSavedHash((h) => (h[path] === marker.hash ? h : { ...h, [path]: marker.hash }));
@@ -346,23 +488,117 @@ export function WorkspaceIDE({
 
   // ----- Actions -----------------------------------------------------------
 
-  function openFile(path: string, line?: number) {
-    setTabs((t) => (t.includes(path) ? t : [...t, path]));
-    setActive(path);
-    setReveal(line ? { line, nonce: Date.now() } : null);
+  function openFile(path: string, line?: number, col?: number) {
+    setActiveDiff(null);
+    const { nextTabs, nextActive } = openTabInList(tabs, path);
+    setTabs(nextTabs);
+    setActive(nextActive);
+    setReveal(line ? { line, col, nonce: Date.now() } : null);
     if (!isDesktop) setMobileExplorer(false);
   }
 
   function selectTab(path: string | null) {
+    setActiveDiff(null);
     setActive(path);
     setReveal(null);
   }
 
-  function closeTab(path: string) {
-    const idx = tabs.indexOf(path);
-    const next = tabs.filter((p) => p !== path);
-    setTabs(next);
-    if (path === active) selectTab(next[idx] ?? next[idx - 1] ?? null);
+  function executeClose(closedPaths: string[], nextTabs: string[], nextActive: string | null) {
+    setTabs(nextTabs);
+    setActive(nextActive);
+    setLocalDirty((s) => {
+      const next = new Set(s);
+      closedPaths.forEach((p) => next.delete(p));
+      return next;
+    });
+    if (typeof window !== "undefined") {
+      import("monaco-editor")
+        .then((m) => {
+          closedPaths.forEach((p) => {
+            m.editor.getModel(m.Uri.parse(`file:///${p}`))?.dispose();
+          });
+        })
+        .catch(() => {});
+    }
+  }
+
+  function closeTabDirect(path: string) {
+    const { nextTabs, nextActive } = closeTabInList(tabs, active, path);
+    executeClose([path], nextTabs, nextActive);
+  }
+
+  function requestCloseTab(path: string) {
+    const { nextTabs, nextActive } = closeTabInList(tabs, active, path);
+    if (dirty.has(path)) {
+      setPendingClose({
+        targets: [path],
+        dirtyTargets: [path],
+        remainingTabs: nextTabs,
+        nextActive,
+      });
+    } else {
+      executeClose([path], nextTabs, nextActive);
+    }
+  }
+
+  function requestCloseOtherTabs(targetPath: string) {
+    const targets = tabs.filter((t) => t !== targetPath);
+    const dirtyTargets = targets.filter((t) => dirty.has(t));
+    const { nextTabs, nextActive } = closeOtherTabsInList(tabs, targetPath);
+    if (dirtyTargets.length > 0) {
+      setPendingClose({
+        targets,
+        dirtyTargets,
+        remainingTabs: nextTabs,
+        nextActive,
+      });
+    } else {
+      executeClose(targets, nextTabs, nextActive);
+    }
+  }
+
+  function requestCloseTabsToRight(targetPath: string) {
+    const targetIdx = tabs.indexOf(targetPath);
+    if (targetIdx === -1) return;
+    const targets = tabs.slice(targetIdx + 1);
+    const dirtyTargets = targets.filter((t) => dirty.has(t));
+    const { nextTabs, nextActive } = closeTabsToRightInList(tabs, active, targetPath);
+    if (dirtyTargets.length > 0) {
+      setPendingClose({
+        targets,
+        dirtyTargets,
+        remainingTabs: nextTabs,
+        nextActive,
+      });
+    } else {
+      executeClose(targets, nextTabs, nextActive);
+    }
+  }
+
+  function requestCloseAllTabs() {
+    const targets = [...tabs];
+    const dirtyTargets = targets.filter((t) => dirty.has(t));
+    const { nextTabs, nextActive } = closeAllTabsInList();
+    if (dirtyTargets.length > 0) {
+      setPendingClose({
+        targets,
+        dirtyTargets,
+        remainingTabs: nextTabs,
+        nextActive,
+      });
+    } else {
+      executeClose(targets, nextTabs, nextActive);
+    }
+  }
+
+  function nextTab() {
+    const next = getNextTabInList(tabs, active);
+    if (next) selectTab(next);
+  }
+
+  function prevTab() {
+    const prev = getPrevTabInList(tabs, active);
+    if (prev) selectTab(prev);
   }
 
   function toggleFolder(path: string) {
@@ -378,10 +614,14 @@ export function WorkspaceIDE({
     if (files[path] !== undefined) return "A file with that path already exists.";
     if (paths.some((p) => p.startsWith(`${path}/`))) return "A folder with that name already exists.";
     if (paths.some((p) => path.startsWith(`${p}/`))) return "A file with that name is in the way.";
+    let fileId: string | undefined;
+    let version: number = 1;
     if (persistence) {
       if (!canWrite) return "You have view-only access to this project.";
       const result = await createFileAction({ projectId: persistence.projectId, path });
       if (!result.ok) return result.error;
+      fileId = result.id;
+      version = result.version;
       setVersions((v) => ({ ...v, [path]: result.version }));
       setFileIds((ids) => ({ ...ids, [path]: result.id }));
     }
@@ -389,7 +629,220 @@ export function WorkspaceIDE({
     setSavedHash((h) => ({ ...h, [path]: hashText("") }));
     setExpanded((s) => new Set([...s, ...allFolders([path])]));
     openFile(path);
+    collab.broadcastFileMutation({ type: "create", path, fileId, version });
+    toast({ title: `Created ${fileName(path)}` });
     return null;
+  }
+
+  async function deleteFile(path: string): Promise<string | null> {
+    if (files[path] === undefined) return "This file does not exist.";
+    if (persistence) {
+      if (!canWrite) return "You have view-only access to this project.";
+      const result = await deleteFileAction({ projectId: persistence.projectId, path });
+      if (!result.ok) return result.error;
+    }
+    closeTabDirect(path);
+    setFiles((f) => without(f, path));
+    setSavedHash((h) => without(h, path));
+    setVersions((v) => without(v, path));
+    setFileIds((ids) => without(ids, path));
+    setConflicts((c) => without(c, path));
+    collab.broadcastFileMutation({ type: "delete", path });
+    toast({ tone: "info", title: `Deleted ${fileName(path)}` });
+    return null;
+  }
+
+  async function renameFile(oldPath: string, newPath: string): Promise<string | null> {
+    if (oldPath === newPath) return null;
+    if (files[oldPath] === undefined) return "This file does not exist.";
+    if (files[newPath] !== undefined) return "A file with that path already exists.";
+    if (paths.some((p) => p !== oldPath && p.startsWith(`${newPath}/`))) return "A folder with that name already exists.";
+    if (paths.some((p) => p !== oldPath && newPath.startsWith(`${p}/`))) return "A file with that name is in the way.";
+
+    if (persistence) {
+      if (!canWrite) return "You have view-only access to this project.";
+      const result = await renameFileAction({ projectId: persistence.projectId, oldPath, newPath });
+      if (!result.ok) return result.error;
+      setVersions((v) => {
+        const next = without(v, oldPath);
+        return { ...next, [newPath]: result.version };
+      });
+      setFileIds((ids) => {
+        const id = ids[oldPath];
+        const next = without(ids, oldPath);
+        return id ? { ...next, [newPath]: id } : next;
+      });
+    }
+
+    setFiles((f) => {
+      const content = f[oldPath] ?? "";
+      const next = without(f, oldPath);
+      return { ...next, [newPath]: content };
+    });
+    setSavedHash((h) => {
+      const hash = h[oldPath];
+      const next = without(h, oldPath);
+      return hash ? { ...next, [newPath]: hash } : next;
+    });
+    setConflicts((c) => without(c, oldPath));
+
+    const { nextTabs, nextActive } = renameTabInList(tabs, active, oldPath, newPath);
+    setTabs(nextTabs);
+    setActive(nextActive);
+    setExpanded((s) => new Set([...s, ...allFolders([newPath])]));
+    setLocalDirty((s) => {
+      if (!s.has(oldPath)) return s;
+      const next = new Set(s);
+      next.delete(oldPath);
+      next.add(newPath);
+      return next;
+    });
+    if (typeof window !== "undefined") {
+      import("monaco-editor")
+        .then((m) => {
+          m.editor.getModel(m.Uri.parse(`file:///${oldPath}`))?.dispose();
+        })
+        .catch(() => {});
+    }
+
+    collab.broadcastFileMutation({ type: "rename", oldPath, newPath });
+    toast({ title: `Renamed to ${fileName(newPath)}` });
+    return null;
+  }
+
+  async function deleteFolder(folderPath: string): Promise<string | null> {
+    const prefix = `${folderPath}/`;
+    const matching = paths.filter((p) => p.startsWith(prefix));
+    if (matching.length === 0) return "Folder not found or already empty.";
+
+    if (persistence) {
+      if (!canWrite) return "You have view-only access to this project.";
+      const result = await deleteFolderAction({ projectId: persistence.projectId, folderPath });
+      if (!result.ok) return result.error;
+    }
+
+    matching.forEach((p) => closeTabDirect(p));
+    setFiles((f) => {
+      const next = { ...f };
+      matching.forEach((p) => delete next[p]);
+      return next;
+    });
+    setSavedHash((h) => {
+      const next = { ...h };
+      matching.forEach((p) => delete next[p]);
+      return next;
+    });
+    setVersions((v) => {
+      const next = { ...v };
+      matching.forEach((p) => delete next[p]);
+      return next;
+    });
+    setFileIds((ids) => {
+      const next = { ...ids };
+      matching.forEach((p) => delete next[p]);
+      return next;
+    });
+    setConflicts((c) => {
+      const next = { ...c };
+      matching.forEach((p) => delete next[p]);
+      return next;
+    });
+
+    collab.broadcastFileMutation({ type: "deleteFolder", folderPath });
+    toast({ tone: "info", title: `Deleted folder ${folderPath}` });
+    return null;
+  }
+
+  async function renameFolder(oldFolderPath: string, newFolderPath: string): Promise<string | null> {
+    if (oldFolderPath === newFolderPath) return null;
+    const oldPrefix = `${oldFolderPath}/`;
+    const newPrefix = `${newFolderPath}/`;
+    const matching = paths.filter((p) => p.startsWith(oldPrefix));
+    if (matching.length === 0) return "Folder not found or empty.";
+
+    if (persistence) {
+      if (!canWrite) return "You have view-only access to this project.";
+      const result = await renameFolderAction({ projectId: persistence.projectId, oldFolderPath, newFolderPath });
+      if (!result.ok) return result.error;
+    }
+
+    const mapping = new Map<string, string>();
+    matching.forEach((p) => {
+      mapping.set(p, p.replace(oldPrefix, newPrefix));
+    });
+
+    setFiles((f) => {
+      const next = { ...f };
+      matching.forEach((oldP) => {
+        const newP = mapping.get(oldP)!;
+        next[newP] = next[oldP] ?? "";
+        delete next[oldP];
+      });
+      return next;
+    });
+
+    setSavedHash((h) => {
+      const next = { ...h };
+      matching.forEach((oldP) => {
+        const newP = mapping.get(oldP)!;
+        if (next[oldP]) next[newP] = next[oldP];
+        delete next[oldP];
+      });
+      return next;
+    });
+
+    setVersions((v) => {
+      const next = { ...v };
+      matching.forEach((oldP) => {
+        const newP = mapping.get(oldP)!;
+        if (next[oldP]) next[newP] = next[oldP];
+        delete next[oldP];
+      });
+      return next;
+    });
+
+    setFileIds((ids) => {
+      const next = { ...ids };
+      matching.forEach((oldP) => {
+        const newP = mapping.get(oldP)!;
+        if (next[oldP]) next[newP] = next[oldP];
+        delete next[oldP];
+      });
+      return next;
+    });
+
+    const { nextTabs, nextActive } = renameFolderInTabs(tabs, active, oldFolderPath, newFolderPath);
+    setTabs(nextTabs);
+    setActive(nextActive);
+    setExpanded((s) => new Set([...s, ...allFolders([...mapping.values()])]));
+    setLocalDirty((s) => {
+      const next = new Set(s);
+      for (const [oldP, newP] of mapping) {
+        if (next.has(oldP)) {
+          next.delete(oldP);
+          next.add(newP);
+        }
+      }
+      return next;
+    });
+    if (typeof window !== "undefined") {
+      import("monaco-editor")
+        .then((m) => {
+          for (const oldP of mapping.keys()) {
+            m.editor.getModel(m.Uri.parse(`file:///${oldP}`))?.dispose();
+          }
+        })
+        .catch(() => {});
+    }
+
+    collab.broadcastFileMutation({ type: "renameFolder", oldFolderPath, newFolderPath });
+    toast({ title: `Renamed folder to ${newFolderPath}` });
+    return null;
+  }
+
+  async function createFolder(folderPath: string): Promise<string | null> {
+    const gitkeepPath = `${folderPath}/.gitkeep`;
+    return createFile(gitkeepPath);
   }
 
   const fileName = (path: string) => path.split("/").pop() ?? path;
@@ -399,7 +852,7 @@ export function WorkspaceIDE({
    * as saved, so edits made while the request is in flight stay dirty. A
    * failed or conflicting save never clears the unsaved indicator.
    */
-  async function saveFile(path: string, { overwrite = false }: { overwrite?: boolean } = {}) {
+  async function saveFile(path: string, { overwrite = false }: { overwrite?: boolean } = {}): Promise<boolean> {
     // With live editing, save exactly what's in the shared document.
     const session = liveSessionFor(path);
     if (isLivePath(path) && (!session?.synced || collab.status !== "connected")) {
@@ -408,25 +861,31 @@ export function WorkspaceIDE({
         title: `Can't save ${fileName(path)} yet`,
         description: "The live session isn't connected. Your edits are kept — save again once it reconnects.",
       });
-      return;
+      return false;
     }
     const content = session ? session.text.toString() : files[path];
-    if (content === undefined) return;
+    if (content === undefined) return false;
     const markerVersion = session?.saved.get("version");
 
     if (!persistence) {
       setSavedHash((h) => ({ ...h, [path]: hashText(content) }));
+      setLocalDirty((s) => {
+        if (!s.has(path)) return s;
+        const next = new Set(s);
+        next.delete(path);
+        return next;
+      });
       toast({
         title: `Saved ${fileName(path)}`,
         description: "Demo workspace — saved in this tab only. Reloading resets it.",
       });
-      return;
+      return true;
     }
     if (!canWrite) {
       toast({ tone: "info", title: "View-only access", description: "You can read this project but not save changes." });
-      return;
+      return false;
     }
-    if (savingRef.current.has(path)) return; // one save per file at a time
+    if (savingRef.current.has(path)) return false; // one save per file at a time
     savingRef.current.add(path);
     setSaving(new Set(savingRef.current));
     try {
@@ -446,12 +905,21 @@ export function WorkspaceIDE({
         setSavedHash((h) => ({ ...h, [path]: hashText(content) }));
         setVersions((v) => ({ ...v, [path]: result.version }));
         setConflicts((c) => without(c, path));
+        setLocalDirty((s) => {
+          if (!s.has(path)) return s;
+          const next = new Set(s);
+          next.delete(path);
+          return next;
+        });
         toast({ title: `Saved ${fileName(path)}` });
+        return true;
       } else if (result.reason === "conflict") {
         setConflicts((c) => ({ ...c, [path]: { currentVersion: result.currentVersion } }));
         toast({ tone: "warning", title: `${fileName(path)} wasn't saved`, description: result.error });
+        return false;
       } else {
         toast({ tone: "warning", title: `Couldn't save ${fileName(path)}`, description: result.error });
+        return false;
       }
     } catch {
       toast({
@@ -459,10 +927,65 @@ export function WorkspaceIDE({
         title: `Couldn't save ${fileName(path)}`,
         description: "The server couldn't be reached. Your changes are still here — try ⌘S again.",
       });
+      return false;
     } finally {
       savingRef.current.delete(path);
       setSaving(new Set(savingRef.current));
     }
+  }
+
+  async function handleConfirmSave() {
+    if (!pendingClose) return;
+    const { targets, dirtyTargets, remainingTabs, nextActive } = pendingClose;
+    const failed: string[] = [];
+    for (const path of dirtyTargets) {
+      const ok = await saveFile(path);
+      if (!ok) failed.push(path);
+    }
+    if (failed.length === 0) {
+      executeClose(targets, remainingTabs, nextActive);
+      setPendingClose(null);
+    } else {
+      const toKeep = new Set(failed);
+      const actuallyClose = targets.filter((p) => !toKeep.has(p));
+      const updatedRemaining = tabs.filter((p) => !actuallyClose.includes(p));
+      const updatedActive = toKeep.has(active ?? "") ? active : failed[0] ?? nextActive;
+      executeClose(actuallyClose, updatedRemaining, updatedActive);
+      setPendingClose(null);
+      toast({
+        tone: "warning",
+        title: "Some files could not be saved",
+        description: `Failed to save: ${failed.map(fileName).join(", ")}. These tabs remain open.`,
+      });
+    }
+  }
+
+  function handleConfirmDiscard() {
+    if (!pendingClose) return;
+    const { targets, dirtyTargets, remainingTabs, nextActive } = pendingClose;
+    for (const p of dirtyTargets) {
+      if (persistence) {
+        readFileAction({ projectId: persistence.projectId, path: p })
+          .then((res) => {
+            if (res.ok) {
+              setFiles((f) => ({ ...f, [p]: res.content }));
+              setSavedHash((h) => ({ ...h, [p]: hashText(res.content) }));
+              setVersions((v) => ({ ...v, [p]: res.version }));
+            }
+          })
+          .catch(() => {});
+      } else if (initialFiles[p] !== undefined) {
+        setFiles((f) => ({ ...f, [p]: initialFiles[p] }));
+        setSavedHash((h) => ({ ...h, [p]: hashText(initialFiles[p]) }));
+      }
+    }
+    executeClose(targets, remainingTabs, nextActive);
+    setPendingClose(null);
+    toast({ tone: "info", title: "Unsaved changes discarded" });
+  }
+
+  function handleConfirmCancel() {
+    setPendingClose(null);
   }
 
   function saveActive() {
@@ -496,6 +1019,11 @@ export function WorkspaceIDE({
     setSavedHash((h) => ({ ...h, [path]: hashText(result.content) }));
     setVersions((v) => ({ ...v, [path]: result.version }));
     setConflicts((c) => without(c, path));
+    setLocalDirty((s) => {
+      const next = new Set(s);
+      next.delete(path);
+      return next;
+    });
     toast({ tone: "info", title: `Loaded the saved ${fileName(path)}`, description: "Your unsaved edits were discarded." });
   }
 
@@ -504,7 +1032,7 @@ export function WorkspaceIDE({
   // haven't reached it yet are at risk.
   const hasUnsaved = live
     ? collab.hasUnsyncedChanges() || (collab.status !== "connected" && dirty.size > 0)
-    : !isDemo && dirty.size > 0;
+    : dirty.size > 0;
   useEffect(() => {
     if (!hasUnsaved) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -513,10 +1041,59 @@ export function WorkspaceIDE({
   }, [hasUnsaved]);
 
   function toggleExplorer() {
-    if (isDesktop) setExplorerOpen((v) => !v);
-    else {
+    if (isDesktop) {
+      if (explorerOpen && sidebarView === "explorer") {
+        setExplorerOpen(false);
+      } else {
+        setExplorerOpen(true);
+        setSidebarView("explorer");
+      }
+    } else {
       setMobileCollab(false);
-      setMobileExplorer((v) => !v);
+      if (mobileExplorer && sidebarView === "explorer") {
+        setMobileExplorer(false);
+      } else {
+        setMobileExplorer(true);
+        setSidebarView("explorer");
+      }
+    }
+  }
+
+  function toggleSearch() {
+    if (isDesktop) {
+      if (explorerOpen && sidebarView === "search") {
+        setExplorerOpen(false);
+      } else {
+        setExplorerOpen(true);
+        setSidebarView("search");
+      }
+    } else {
+      setMobileCollab(false);
+      if (mobileExplorer && sidebarView === "search") {
+        setMobileExplorer(false);
+      } else {
+        setMobileExplorer(true);
+        setSidebarView("search");
+      }
+    }
+  }
+
+  function toggleGit() {
+    if (isDesktop) {
+      if (explorerOpen && sidebarView === "git") {
+        setExplorerOpen(false);
+      } else {
+        setExplorerOpen(true);
+        setSidebarView("git");
+      }
+    } else {
+      setMobileCollab(false);
+      if (mobileExplorer && sidebarView === "git") {
+        setMobileExplorer(false);
+      } else {
+        setMobileExplorer(true);
+        setSidebarView("git");
+      }
     }
   }
 
@@ -797,6 +1374,38 @@ export function WorkspaceIDE({
     }
   }
 
+  function handleFilesystemSync(syncedFiles: { path: string; content: string }[]) {
+    const newPaths = new Set(syncedFiles.map((f) => f.path));
+
+    setFiles((prev) => {
+      const next: Record<string, string> = {};
+      for (const f of syncedFiles) {
+        // If a file has unsaved in-memory changes, preserve user's dirty buffer
+        next[f.path] = dirty.has(f.path) && prev[f.path] !== undefined ? prev[f.path] : f.content;
+      }
+      // Keep any dirty files that might not have been written to disk yet
+      for (const p of Object.keys(prev)) {
+        if (!newPaths.has(p) && dirty.has(p)) {
+          next[p] = prev[p];
+        }
+      }
+      return next;
+    });
+
+    setSavedHash((prev) => {
+      const next = { ...prev };
+      for (const f of syncedFiles) {
+        if (!dirty.has(f.path)) {
+          next[f.path] = hashText(f.content);
+        }
+      }
+      return next;
+    });
+
+    // Remove any non-dirty tabs for deleted files
+    setTabs((prev) => prev.filter((p) => newPaths.has(p) || dirty.has(p)));
+  }
+
   // Collaborative execution observer effect: sync terminal when a peer executes code
   useEffect(() => {
     const remote = collab.remoteExecution;
@@ -975,12 +1584,94 @@ export function WorkspaceIDE({
       case "save":
         saveActive();
         break;
+      case "closeTab":
+        if (active) requestCloseTab(active);
+        break;
+      case "nextTab":
+        nextTab();
+        break;
+      case "prevTab":
+        prevTab();
+        break;
+      case "quickOpen":
+        setQuickOpenOpen((prev) => !prev);
+        break;
+      case "search":
+        if (explorerOpen && sidebarView === "search") {
+          setExplorerOpen(false);
+        } else {
+          setExplorerOpen(true);
+          setSidebarView("search");
+        }
+        if (!isDesktop) setMobileExplorer(true);
+        break;
+      case "git":
+        toggleGit();
+        break;
     }
   }
 
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
+    // Alt+W / Option+W close tab (reliable, never intercepted by browser)
+    if (e.altKey && e.key.toLowerCase() === "w" && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      if (active) requestCloseTab(active);
+      return;
+    }
+
+    // Ctrl+Tab / Ctrl+Shift+Tab cycle tabs
+    if (e.ctrlKey && e.key === "Tab") {
+      e.preventDefault();
+      if (e.shiftKey) prevTab();
+      else nextTab();
+      return;
+    }
+
     if (!(e.metaKey || e.ctrlKey)) return;
     const key = e.key.toLowerCase();
+
+    // Cmd/Ctrl + P quick open
+    if (key === "p" && !e.shiftKey) {
+      e.preventDefault();
+      setQuickOpenOpen((prev) => !prev);
+      return;
+    }
+
+    // Cmd/Ctrl + Shift + F project search
+    if ((key === "f" || e.code === "KeyF") && e.shiftKey) {
+      e.preventDefault();
+      setExplorerOpen(true);
+      setSidebarView("search");
+      if (!isDesktop) setMobileExplorer(true);
+      return;
+    }
+
+    // Cmd/Ctrl + Shift + G source control
+    if ((key === "g" || e.code === "KeyG") && e.shiftKey) {
+      e.preventDefault();
+      toggleGit();
+      return;
+    }
+
+    // Cmd/Ctrl+W close tab (where allowed by browser)
+    if (key === "w" && !e.shiftKey) {
+      e.preventDefault();
+      if (active) requestCloseTab(active);
+      return;
+    }
+
+    // Cmd/Ctrl + Shift + ] or [
+    if (e.shiftKey && (e.key === "]" || e.key === "}")) {
+      e.preventDefault();
+      nextTab();
+      return;
+    }
+    if (e.shiftKey && (e.key === "[" || e.key === "{")) {
+      e.preventDefault();
+      prevTab();
+      return;
+    }
+
     const command: EditorCommand | null =
       key === "b" && !e.shiftKey
         ? "explorer"
@@ -1018,9 +1709,105 @@ export function WorkspaceIDE({
       onCollapseAll={() => setExpanded(new Set())}
       onOpenFile={openFile}
       onCreateFile={createFile}
+      onDeleteFile={deleteFile}
+      onRenameFile={renameFile}
+      onCreateFolder={createFolder}
+      onDeleteFolder={deleteFolder}
+      onRenameFolder={renameFolder}
       peers={livePeers}
       readOnly={!canWrite}
     />
+  );
+
+  const searchPanel = (
+    <SearchPanel
+      projectId={persistence?.projectId}
+      files={files}
+      dirty={dirty}
+      onSelectMatch={(path, line, col) => openFile(path, line, col)}
+    />
+  );
+
+  const sourceControlPanel = (
+    <SourceControlPanel
+      projectId={persistence?.projectId}
+      readOnly={!canWrite}
+      onOpenDiff={(diff) => {
+        setActiveDiff(diff);
+      }}
+      onFileRestored={(path, content) => {
+        setFiles((prev) => ({ ...prev, [path]: content }));
+        setSavedHash((prev) => ({ ...prev, [path]: hashText(content) }));
+        setLocalDirty((prev) => {
+          const next = new Set(prev);
+          next.delete(path);
+          return next;
+        });
+        toast({
+          tone: "success",
+          title: "File restored",
+          description: `Restored ${path} from repository commit.`,
+        });
+      }}
+      onBranchSwitched={() => {
+        window.location.reload();
+      }}
+    />
+  );
+
+  const sidebarContent = (
+    <div className="flex h-full flex-col">
+      {/* Top Sidebar View Switcher */}
+      <div className="flex h-9 shrink-0 items-center border-b border-line px-2 gap-1 bg-panel/30">
+        <button
+          type="button"
+          onClick={() => setSidebarView("explorer")}
+          className={cn(
+            "flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+            sidebarView === "explorer"
+              ? "bg-raised text-fg shadow-xs"
+              : "text-fg-subtle hover:bg-hover hover:text-fg",
+          )}
+        >
+          <FolderTree className="h-3.5 w-3.5" />
+          <span>Explorer</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSidebarView("search")}
+          className={cn(
+            "flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+            sidebarView === "search"
+              ? "bg-raised text-fg shadow-xs"
+              : "text-fg-subtle hover:bg-hover hover:text-fg",
+          )}
+        >
+          <Search className="h-3.5 w-3.5" />
+          <span>Search</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSidebarView("git")}
+          className={cn(
+            "flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+            sidebarView === "git"
+              ? "bg-raised text-fg shadow-xs"
+              : "text-fg-subtle hover:bg-hover hover:text-fg",
+          )}
+        >
+          <GitBranch className="h-3.5 w-3.5" />
+          <span>Source Control</span>
+        </button>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {sidebarView === "explorer"
+          ? explorer
+          : sidebarView === "search"
+            ? searchPanel
+            : sourceControlPanel}
+      </div>
+    </div>
   );
 
   const collaboration = (
@@ -1054,10 +1841,14 @@ export function WorkspaceIDE({
         badge={isDemo ? "Sample" : !canWrite ? "View only" : undefined}
         branch={workspace.branch}
         peers={livePeers}
-        explorerOpen={explorerVisible}
+        explorerOpen={explorerVisible && sidebarView === "explorer"}
+        searchOpen={explorerVisible && sidebarView === "search"}
+        gitOpen={explorerVisible && sidebarView === "git"}
         bottomOpen={bottomOpen}
         collabOpen={collabVisible}
         onToggleExplorer={toggleExplorer}
+        onToggleSearch={toggleSearch}
+        onToggleGit={toggleGit}
         onToggleBottom={() => setBottomOpen((v) => !v)}
         onToggleCollab={toggleCollab}
         onInvite={() => setInviteOpen(true)}
@@ -1082,12 +1873,22 @@ export function WorkspaceIDE({
       <div className="relative flex min-h-0 flex-1">
         {isDesktop && explorerOpen && (
           <>
-            <aside aria-label="File explorer" className="shrink-0 bg-sunken" style={{ width: explorerWidth }}>
-              {explorer}
+            <aside
+              aria-label={
+                sidebarView === "explorer"
+                  ? "File explorer"
+                  : sidebarView === "search"
+                    ? "Project search"
+                    : "Source control"
+              }
+              className="shrink-0 bg-sunken"
+              style={{ width: explorerWidth }}
+            >
+              {sidebarContent}
             </aside>
             <ResizeHandle
               direction="x"
-              label="Resize explorer"
+              label="Resize sidebar"
               onResize={(d) => setExplorerWidth((w) => clamp(w + d, 180, 440))}
             />
           </>
@@ -1095,10 +1896,75 @@ export function WorkspaceIDE({
 
         <div className="flex min-w-0 flex-1 flex-col">
           {tabs.length > 0 && (
-            <EditorTabs tabs={tabs} active={active} dirty={dirty} onSelect={selectTab} onClose={closeTab} />
+            <EditorTabs
+              tabs={tabs}
+              active={active}
+              dirty={dirty}
+              localDirty={computedLocalDirty}
+              onSelect={selectTab}
+              onClose={requestCloseTab}
+              onCloseOther={requestCloseOtherTabs}
+              onCloseRight={requestCloseTabsToRight}
+              onCloseAll={requestCloseAllTabs}
+            />
           )}
 
-          {active && files[active] !== undefined ? (
+          {activeDiff ? (
+            <div className="flex-1 min-h-0 flex flex-col">
+              <DiffViewer
+                path={activeDiff.path}
+                original={activeDiff.original}
+                modified={activeDiff.modified}
+                staged={activeDiff.staged}
+                commitHash={activeDiff.commitHash}
+                onClose={() => setActiveDiff(null)}
+                onStageToggle={async (path, currentlyStaged) => {
+                  if (!persistence?.projectId) return;
+                  if (currentlyStaged) {
+                    await unstageFilesAction({ projectId: persistence.projectId, paths: [path] });
+                  } else {
+                    await stageFilesAction({ projectId: persistence.projectId, paths: [path] });
+                  }
+                  const res = await getFileDiffAction({
+                    projectId: persistence.projectId,
+                    path,
+                    staged: !currentlyStaged,
+                  });
+                  if (res.ok && res.diff) {
+                    setActiveDiff({
+                      path,
+                      staged: !currentlyStaged,
+                      original: res.diff.original,
+                      modified: res.diff.modified,
+                    });
+                  }
+                }}
+                onRevert={async (path) => {
+                  if (persistence?.projectId) {
+                    const res = await getFileDiffAction({
+                      projectId: persistence.projectId,
+                      path,
+                    });
+                    if (res.ok && res.diff) {
+                      setFiles((prev) => ({ ...prev, [path]: res.diff!.original }));
+                      setSavedHash((prev) => ({ ...prev, [path]: hashText(res.diff!.original) }));
+                      setLocalDirty((prev) => {
+                        const next = new Set(prev);
+                        next.delete(path);
+                        return next;
+                      });
+                      setActiveDiff(null);
+                      toast({
+                        tone: "success",
+                        title: "Changes discarded",
+                        description: `Reverted ${path} to repository version.`,
+                      });
+                    }
+                  }
+                }}
+              />
+            </div>
+          ) : active && files[active] !== undefined ? (
             <>
               <div className="flex h-8 shrink-0 items-center justify-between gap-3 bg-panel px-4 text-[12px] text-fg-subtle">
                 <span className="flex min-w-0 items-center gap-1 truncate">
@@ -1163,7 +2029,10 @@ export function WorkspaceIDE({
                   collab={editorCollab}
                   path={active}
                   value={files[active]}
-                  onChange={(v) => setFiles((f) => ({ ...f, [active]: v }))}
+                  onChange={(v) => {
+                    setFiles((f) => ({ ...f, [active]: v }));
+                    setLocalDirty((s) => (s.has(active) ? s : new Set([...s, active])));
+                  }}
                   onCommand={runEditorCommand}
                   onCursorChange={setCursor}
                   peers={editorPeers}
@@ -1188,6 +2057,7 @@ export function WorkspaceIDE({
               />
               <div className="shrink-0" style={{ height: bottomHeight }}>
                 <BottomPanel
+                  projectId={persistence?.projectId}
                   tab={bottomTab}
                   onTabChange={setBottomTab}
                   onClose={() => setBottomOpen(false)}
@@ -1207,6 +2077,7 @@ export function WorkspaceIDE({
                   running={runState !== "idle"}
                   executionInfo={executionInfo}
                   onRun={run}
+                  onFilesystemSync={handleFilesystemSync}
                 />
               </div>
             </>
@@ -1243,14 +2114,20 @@ export function WorkspaceIDE({
               }}
             />
             <aside
-              aria-label="File explorer"
+              aria-label={
+                sidebarView === "explorer"
+                  ? "File explorer"
+                  : sidebarView === "search"
+                    ? "Project search"
+                    : "Source control"
+              }
               inert={!mobileExplorer}
               className={cn(
                 "absolute inset-y-0 left-0 z-40 w-72 max-w-[85vw] bg-sunken shadow-pop transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]",
                 mobileExplorer ? "translate-x-0" : "-translate-x-[105%]",
               )}
             >
-              {explorer}
+              {sidebarContent}
             </aside>
             <aside
               aria-label="Collaboration"
@@ -1318,12 +2195,78 @@ export function WorkspaceIDE({
           onRemoveInvite={(email) => setInvites((all) => all.filter((i) => i.email !== email))}
         />
       )}
+
+      {pendingClose && (
+        <Modal
+          open={!!pendingClose}
+          onClose={handleConfirmCancel}
+          title={
+            pendingClose.dirtyTargets.length === 1
+              ? `Save changes to ${fileName(pendingClose.dirtyTargets[0])}?`
+              : `Save changes to ${pendingClose.dirtyTargets.length} files?`
+          }
+          width="md"
+        >
+          <div className="p-4">
+            <p className="text-[13px] leading-relaxed text-fg-muted">
+              {pendingClose.dirtyTargets.length === 1 ? (
+                <>
+                  File <span className="font-mono font-medium text-fg">{pendingClose.dirtyTargets[0]}</span> has unsaved changes. Do you want to save them before closing?
+                </>
+              ) : (
+                <>
+                  The following files have unsaved changes. Do you want to save them before closing?
+                </>
+              )}
+            </p>
+            {pendingClose.dirtyTargets.length > 1 && (
+              <ul className="mt-3 max-h-36 overflow-y-auto rounded-[6px] border border-line bg-sunken p-2 font-mono text-[12px] text-fg-subtle divide-y divide-line/40">
+                {pendingClose.dirtyTargets.map((p) => (
+                  <li key={p} className="flex items-center gap-2 py-1">
+                    <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+                    <span className="truncate">{p}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="mt-3 text-[12px] text-fg-subtle">
+              Your changes will be lost if you don&apos;t save them.
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <Button variant="ghost" size="sm" onClick={handleConfirmCancel}>
+                Cancel
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="text-danger hover:bg-danger-soft hover:text-danger"
+                onClick={handleConfirmDiscard}
+              >
+                Don&apos;t Save
+              </Button>
+              <Button variant="primary" size="sm" onClick={handleConfirmSave}>
+                {pendingClose.dirtyTargets.length > 1 ? "Save All" : "Save"}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      <QuickOpenDialog
+        open={quickOpenOpen}
+        paths={paths}
+        activePath={active}
+        onSelect={(p) => openFile(p)}
+        onClose={() => setQuickOpenOpen(false)}
+      />
     </div>
   );
 }
 
 function EmptyEditor({ suggestion, onOpen }: { suggestion: string | null; onOpen: (path: string) => void }) {
   const shortcuts = [
+    { keys: ["⌘", "P"], label: "Quick open file" },
+    { keys: ["⌘", "⇧", "F"], label: "Search in project" },
     { keys: ["⌘", "B"], label: "Toggle explorer" },
     { keys: ["⌘", "J"], label: "Toggle panel" },
     { keys: ["⌘", "↵"], label: "Run project" },

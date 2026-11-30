@@ -4,9 +4,11 @@ export interface TerminalClaims {
   v: 1;
   uid: string;
   pid: string;
-  executionId: string;
+  executionId?: string;
+  sessionId?: string;
   exp: number;
   isProjectOwner?: boolean;
+  canWrite?: boolean;
 }
 
 const keys = new Map<string, Buffer>();
@@ -37,11 +39,12 @@ export function verifyTerminalToken(token: unknown, secret: string, now = Date.n
 
   try {
     const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Partial<TerminalClaims>;
+    const id = claims.sessionId || claims.executionId;
     if (
       claims.v !== 1 ||
       typeof claims.uid !== "string" ||
       typeof claims.pid !== "string" ||
-      typeof claims.executionId !== "string" ||
+      typeof id !== "string" ||
       typeof claims.exp !== "number" ||
       claims.exp <= now
     ) {
@@ -51,9 +54,11 @@ export function verifyTerminalToken(token: unknown, secret: string, now = Date.n
       v: 1,
       uid: claims.uid,
       pid: claims.pid,
-      executionId: claims.executionId,
+      executionId: claims.executionId || id,
+      sessionId: claims.sessionId,
       exp: claims.exp,
       isProjectOwner: claims.isProjectOwner === true,
+      canWrite: claims.canWrite ?? true,
     };
   } catch {
     return null;

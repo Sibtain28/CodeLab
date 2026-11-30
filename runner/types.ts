@@ -62,3 +62,23 @@ export interface HealthResponse {
     max: number;
   };
 }
+
+export interface DevSessionInfo {
+  sessionId: string;
+  projectId: string;
+  title: string;
+  createdAt: number;
+}
+
+export type DevTerminalClientMessage =
+  | { type: "stdin"; data: string }
+  | { type: "signal"; signal: "SIGINT" | "SIGTERM" }
+  | { type: "resize"; cols: number; rows: number }
+  | { type: "rename"; title: string };
+
+export type DevTerminalServerMessage =
+  | { type: "session"; sessionId: string; title: string; mode: "owner" | "observer" }
+  | { type: "stdout"; data: string }
+  | { type: "stderr"; data: string }
+  | { type: "exit"; exitCode: number }
+  | { type: "error"; error: string };

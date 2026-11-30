@@ -52,6 +52,15 @@ export interface ActiveCollabExecution {
   startedAt: number;
 }
 
+export type FileMutationInput =
+  | { type: "create"; path: string; fileId?: string; version?: number }
+  | { type: "delete"; path: string }
+  | { type: "rename"; oldPath: string; newPath: string }
+  | { type: "deleteFolder"; folderPath: string }
+  | { type: "renameFolder"; oldFolderPath: string; newFolderPath: string };
+
+export type FileMutationEvent = FileMutationInput & { nonce: number };
+
 export interface PresencePeer {
   clientId: number;
   user: CollabUser;
@@ -103,6 +112,8 @@ export interface UseCollaborationOptions {
    * when a newer save conflicts with unsaved shared edits.
    */
   onSaved: (path: string, saved: { version: number; hash: string; latest?: number }) => void;
+  /** Real-time file creation, rename, or deletion by another member. */
+  onFileMutation?: (mutation: FileMutationEvent) => void;
 }
 
 export function useCollaboration({
@@ -114,6 +125,7 @@ export function useCollaboration({
   knownProblem = null,
   onText,
   onSaved,
+  onFileMutation,
 }: UseCollaborationOptions) {
   // Don't even try when the server already reported why it can't work.
   const url = knownProblem ? null : configuredUrl;
@@ -121,14 +133,15 @@ export function useCollaboration({
   /** Set once live editing is given up for this visit; the reason is shown to the user. */
   const [failure, setFailure] = useState<string | null>(null);
   const [peers, setPeers] = useState<PresencePeer[]>([]);
+  const lastProcessedMutationNonce = useRef(0);
   const [, rerender] = useReducer((n: number) => n + 1, 0);
 
   const socketRef = useRef<HocuspocusProviderWebsocket | null>(null);
   const presenceRef = useRef<HocuspocusProvider | null>(null);
   const sessions = useRef(new Map<string, FileSession>());
-  const callbacks = useRef({ onText, onSaved });
+  const callbacks = useRef({ onText, onSaved, onFileMutation });
   useEffect(() => {
-    callbacks.current = { onText, onSaved };
+    callbacks.current = { onText, onSaved, onFileMutation };
   });
 
   // Token fetcher shared by all rooms. Failing here makes the server reject
@@ -204,6 +217,7 @@ export function useCollaboration({
     const awareness = presence.awareness!;
     const syncPeers = () => {
       const list: PresencePeer[] = [];
+      let latestMutation: FileMutationEvent | null = null;
       awareness.getStates().forEach((state, clientId) => {
         if (clientId === awareness.clientID) return;
         const user = readUser(state);
@@ -220,8 +234,22 @@ export function useCollaboration({
                 startedAt: typeof rawExec.startedAt === "number" ? rawExec.startedAt : Date.now(),
               }
             : null;
+        const rawMutation = state.fileMutation as FileMutationEvent | undefined;
+        if (
+          rawMutation &&
+          typeof rawMutation.nonce === "number" &&
+          rawMutation.nonce > lastProcessedMutationNonce.current
+        ) {
+          if (!latestMutation || rawMutation.nonce > latestMutation.nonce) {
+            latestMutation = rawMutation;
+          }
+        }
         list.push({ clientId, user, file, execution });
       });
+      if (latestMutation) {
+        lastProcessedMutationNonce.current = (latestMutation as FileMutationEvent).nonce;
+        callbacks.current.onFileMutation?.(latestMutation);
+      }
       setPeers(list);
     };
     awareness.on("change", syncPeers);
@@ -334,6 +362,14 @@ export function useCollaboration({
     awareness.setLocalStateField("execution", exec);
   }, []);
 
+  const broadcastFileMutation = useCallback((mutation: FileMutationInput) => {
+    const awareness = presenceRef.current?.awareness;
+    if (!awareness) return;
+    const nonce = Date.now() + Math.random();
+    lastProcessedMutationNonce.current = nonce;
+    awareness.setLocalStateField("fileMutation", { ...mutation, nonce });
+  }, []);
+
   const remoteExecution = useMemo(() => {
     for (const p of peers) {
       if (p.execution) return p.execution;
@@ -348,6 +384,7 @@ export function useCollaboration({
     peers,
     remoteExecution,
     setExecutionState,
+    broadcastFileMutation,
     session: (path: string | null) => (path ? (sessions.current.get(path) ?? null) : null),
     hasUnsyncedChanges: () => [...sessions.current.values()].some((s) => s.provider.hasUnsyncedChanges),
   };

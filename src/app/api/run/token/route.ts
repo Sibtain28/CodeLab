@@ -5,7 +5,8 @@ import { signTerminalToken } from "@/server/terminal-token";
 
 const tokenSchema = z.object({
   projectId: z.string().max(64),
-  executionId: z.string().max(128),
+  executionId: z.string().max(128).optional(),
+  sessionId: z.string().max(128).optional(),
 });
 
 const RUNNER_SECRET =
@@ -19,23 +20,26 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: false, error: "Invalid parameters." }, { status: 400 });
     }
 
-    const { projectId, executionId } = parsed.data;
+    const { projectId, executionId, sessionId } = parsed.data;
     const clientIp = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "127.0.0.1";
 
     let userId: string;
     let isProjectOwner = false;
+    let canWrite = false;
 
     if (projectId !== "demo") {
       try {
         const access = await requireProjectAccess(projectId);
         userId = access.user.id;
         isProjectOwner = access.role === "OWNER";
+        canWrite = access.role === "OWNER" || access.role === "EDITOR";
       } catch {
         return NextResponse.json({ ok: false, error: "Unauthorized." }, { status: 403 });
       }
     } else {
       userId = `demo:${clientIp}`;
       isProjectOwner = true;
+      canWrite = true;
     }
 
     const token = signTerminalToken(
@@ -43,8 +47,10 @@ export async function POST(request: NextRequest) {
         uid: userId,
         pid: projectId,
         executionId,
+        sessionId,
         isProjectOwner,
-        exp: Date.now() + 5 * 60 * 1000,
+        canWrite,
+        exp: Date.now() + 60 * 60 * 1000,
       },
       RUNNER_SECRET,
     );
@@ -53,6 +59,7 @@ export async function POST(request: NextRequest) {
       ok: true,
       token,
       canStop: isProjectOwner,
+      canWrite,
     });
   } catch (err) {
     return NextResponse.json({ ok: false, error: (err as Error).message }, { status: 500 });

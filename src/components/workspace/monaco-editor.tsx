@@ -23,7 +23,18 @@ import { monacoLanguage } from "@/lib/highlight";
 import type { PeerColor } from "@/lib/mock/people";
 import type { Problem } from "@/lib/mock/workspace";
 
-export type EditorCommand = "save" | "run" | "explorer" | "panel" | "collab";
+export type EditorCommand =
+  | "save"
+  | "run"
+  | "explorer"
+  | "panel"
+  | "collab"
+  | "closeTab"
+  | "nextTab"
+  | "prevTab"
+  | "quickOpen"
+  | "search"
+  | "git";
 
 export interface EditorPeerCursor {
   id: string;
@@ -41,8 +52,8 @@ export interface MonacoCodeEditorProps {
   onCommand: (command: EditorCommand) => void;
   peers: EditorPeerCursor[];
   problems: Problem[];
-  /** When `nonce` changes, scroll the given line into view. */
-  reveal?: { line: number; nonce: number } | null;
+  /** When `nonce` changes, scroll the given line (and optional column) into view. */
+  reveal?: { line: number; col?: number; nonce: number } | null;
   /** View-only access: the buffer can be read and selected but not edited. */
   readOnly?: boolean;
   /**
@@ -156,6 +167,13 @@ export default function MonacoCodeEditor({
     bind(KeyMod.CtrlCmd | KeyCode.KeyB, "explorer");
     bind(KeyMod.CtrlCmd | KeyCode.KeyJ, "panel");
     bind(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyK, "collab");
+    bind(KeyMod.Alt | KeyCode.KeyW, "closeTab");
+    bind(KeyMod.CtrlCmd | KeyCode.KeyW, "closeTab");
+    bind(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.BracketRight, "nextTab");
+    bind(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.BracketLeft, "prevTab");
+    bind(KeyMod.CtrlCmd | KeyCode.KeyP, "quickOpen");
+    bind(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyF, "search");
+    bind(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyG, "git");
     // While collaborating, undo/redo only your own edits (Yjs UndoManager);
     // Monaco's stack would also revert collaborators' changes.
     const undo = () => (binding.current ? binding.current.undoManager.undo() : editor.trigger("keyboard", "undo", null));
@@ -296,12 +314,12 @@ export default function MonacoCodeEditor({
     editorRef.current?.updateOptions({ readOnly });
   }, [readOnly]);
 
-  // Jump to a line (problem click, "follow" a teammate).
+  // Jump to a line and column (problem click, search result, "follow" a teammate).
   useEffect(() => {
     const editor = editorRef.current;
     if (!editor || !reveal) return;
     editor.revealLineInCenter(reveal.line, monaco.editor.ScrollType.Smooth);
-    editor.setPosition({ lineNumber: reveal.line, column: 1 });
+    editor.setPosition({ lineNumber: reveal.line, column: reveal.col ?? 1 });
     editor.focus();
   }, [reveal]);
 
