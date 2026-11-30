@@ -123,3 +123,45 @@ export async function signOut() {
   }
   redirect("/login");
 }
+
+export async function signInWithGitHubAction(callbackUrl: string = "/onboarding/github"): Promise<{
+  ok: boolean;
+  url?: string;
+  error?: string;
+  configured: boolean;
+}> {
+  const hasGitHub = Boolean(
+    process.env.GITHUB_CLIENT_ID?.trim() && process.env.GITHUB_CLIENT_SECRET?.trim(),
+  );
+
+  if (!hasGitHub) {
+    return {
+      ok: false,
+      configured: false,
+      error:
+        "GitHub OAuth is not configured in .env. Please configure GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, or connect using your Personal Access Token.",
+    };
+  }
+
+  try {
+    const auth = getAuth();
+    const res = await auth.api.signInSocial({
+      body: {
+        provider: "github",
+        callbackURL: callbackUrl,
+      },
+      headers: await headers(),
+    });
+
+    if (res?.url) {
+      return { ok: true, url: res.url, configured: true };
+    }
+    return { ok: false, error: "Failed to generate GitHub authorization URL.", configured: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "GitHub authentication failed.",
+      configured: true,
+    };
+  }
+}

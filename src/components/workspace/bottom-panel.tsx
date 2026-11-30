@@ -9,6 +9,7 @@ import {
   Plus,
   RotateCw,
   Sparkles,
+  Terminal,
   TriangleAlert,
   Wand2,
   X,
@@ -155,7 +156,12 @@ export function BottomPanel({
   const [editingTitle, setEditingTitle] = useState<string>("");
   const [isCreating, setIsCreating] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [initError, setInitError] = useState<string | null>(null);
+  const [isInitializing, setIsInitializing] = useState(true);
+  const [reloadTrigger, setReloadTrigger] = useState(0);
   const terminalHandlesRef = useRef<Record<string, DevTerminalViewHandle>>({});
+
+  const isObserver = Boolean(executionInfo?.isObserver);
 
   // Sync filesystem handler
   const handleSync = useCallback(async () => {
@@ -171,16 +177,20 @@ export function BottomPanel({
     }
   }, [projectId, isSyncing, onFilesystemSync]);
 
+  const retryInit = useCallback(() => {
+    setIsInitializing(true);
+    setInitError(null);
+    setReloadTrigger((v) => v + 1);
+  }, []);
+
   // Load or create initial dev terminal session
   useEffect(() => {
     if (!projectId) return;
-    let cancelled = false;
+    let active = true;
 
-    async function initSessions() {
-      try {
-        const res = await listTerminalSessionsAction(projectId);
-        if (cancelled) return;
-
+    listTerminalSessionsAction(projectId)
+      .then(async (res) => {
+        if (!active) return;
         if (res.ok && res.sessions && res.sessions.length > 0) {
           const loaded: ClientDevSession[] = [];
           for (const s of res.sessions) {
@@ -194,16 +204,25 @@ export function BottomPanel({
               });
             }
           }
-          if (loaded.length > 0 && !cancelled) {
+          if (loaded.length > 0 && active) {
             setSessions(loaded);
             setActiveSessionId(loaded[0].id);
+            setIsInitializing(false);
             return;
           }
         }
 
-        // Create default session
+        if (isObserver) {
+          if (active) {
+            setSessions([]);
+            setActiveSessionId(null);
+            setIsInitializing(false);
+          }
+          return;
+        }
+
         const createRes = await createTerminalSessionAction(projectId, "Terminal 1");
-        if (cancelled) return;
+        if (!active) return;
         if (createRes.ok && createRes.session && createRes.token) {
           const newSession: ClientDevSession = {
             id: createRes.session.sessionId,
@@ -213,17 +232,22 @@ export function BottomPanel({
           };
           setSessions([newSession]);
           setActiveSessionId(newSession.id);
+          setInitError(null);
+        } else {
+          setInitError(createRes.error || "Failed to initialize development terminal.");
         }
-      } catch (err) {
-        console.error("Failed to initialize dev terminal:", err);
-      }
-    }
+        setIsInitializing(false);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setInitError(err instanceof Error ? err.message : "Failed to initialize development terminal.");
+        setIsInitializing(false);
+      });
 
-    initSessions();
     return () => {
-      cancelled = true;
+      active = false;
     };
-  }, [projectId]);
+  }, [projectId, isObserver, reloadTrigger]);
 
   const handleCreateSession = async () => {
     if (!projectId || isCreating) return;
@@ -445,10 +469,46 @@ export function BottomPanel({
                   />
                 </div>
               ))
-            ) : (
+            ) : isInitializing ? (
               <div className="flex h-full items-center justify-center text-fg-subtle text-[12px]">
                 <LoaderCircle className="h-4 w-4 animate-spin mr-2 text-accent" />
                 Initializing dev terminal...
+              </div>
+            ) : initError ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                <div className="rounded-full bg-danger/10 p-2.5 text-danger">
+                  <TriangleAlert className="h-5 w-5" />
+                </div>
+                <div className="max-w-md space-y-1">
+                  <p className="text-[13px] font-medium text-fg">Unable to initialize dev terminal</p>
+                  <p className="text-[12px] leading-relaxed text-fg-subtle">{initError}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={retryInit}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-line bg-panel px-3 py-1.5 text-[12px] font-medium text-fg shadow-xs hover:bg-hover transition-colors"
+                >
+                  <RotateCw className="h-3.5 w-3.5" /> Retry Connection
+                </button>
+              </div>
+            ) : executionInfo?.isObserver ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-[12px] text-fg-subtle">
+                <Terminal className="h-6 w-6 text-fg-muted/60 mb-1" />
+                <p className="font-medium text-fg">Terminal is idle</p>
+                <p className="max-w-xs text-fg-subtle text-[11.5px]">
+                  Interactive terminal sessions are managed by project Editors and Owners. As a Viewer, you can observe output when a session is active.
+                </p>
+              </div>
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                <p className="text-[12px] text-fg-subtle">No active terminal sessions.</p>
+                <button
+                  type="button"
+                  onClick={retryInit}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-line bg-panel px-3 py-1.5 text-[12px] font-medium text-fg shadow-xs hover:bg-hover transition-colors"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Start Terminal Session
+                </button>
               </div>
             )
           ) : (

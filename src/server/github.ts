@@ -30,6 +30,23 @@ export interface GitHubConnectionStatus {
   htmlUrl?: string;
 }
 
+export interface DetailedGitHubProfile {
+  connected: boolean;
+  username?: string;
+  name?: string | null;
+  bio?: string | null;
+  avatarUrl?: string;
+  htmlUrl?: string;
+  company?: string | null;
+  location?: string | null;
+  blog?: string | null;
+  twitterUsername?: string | null;
+  publicRepos?: number;
+  followers?: number;
+  following?: number;
+  createdAt?: string;
+}
+
 const GITHUB_API_BASE = "https://api.github.com";
 
 /**
@@ -73,6 +90,76 @@ export async function getGitHubConnectionStatus(userId: string): Promise<GitHubC
     avatarUrl: `https://github.com/${encodeURIComponent(account.accountId)}.png`,
     htmlUrl: `https://github.com/${encodeURIComponent(account.accountId)}`,
   };
+}
+
+/**
+ * Retrieves the full public GitHub profile for a user from the GitHub REST API.
+ */
+export async function getDetailedGitHubProfile(userId: string): Promise<DetailedGitHubProfile> {
+  const account = await getGitHubAccount(userId);
+  if (!account || !account.accessToken) {
+    return { connected: false };
+  }
+
+  try {
+    const res = await fetch(`${GITHUB_API_BASE}/user`, {
+      headers: {
+        Authorization: `Bearer ${account.accessToken}`,
+        Accept: "application/vnd.github.v3+json",
+        "User-Agent": "CodeLab-Cloud-IDE",
+      },
+      next: { revalidate: 60 },
+    });
+
+    if (!res.ok) {
+      return {
+        connected: true,
+        username: account.accountId,
+        avatarUrl: `https://github.com/${encodeURIComponent(account.accountId)}.png`,
+        htmlUrl: `https://github.com/${encodeURIComponent(account.accountId)}`,
+      };
+    }
+
+    const data = (await res.json()) as {
+      login: string;
+      name: string | null;
+      bio: string | null;
+      avatar_url: string;
+      html_url: string;
+      company: string | null;
+      location: string | null;
+      blog: string | null;
+      twitter_username: string | null;
+      public_repos: number;
+      followers: number;
+      following: number;
+      created_at: string;
+    };
+
+    return {
+      connected: true,
+      username: data.login,
+      name: data.name,
+      bio: data.bio,
+      avatarUrl: data.avatar_url,
+      htmlUrl: data.html_url,
+      company: data.company,
+      location: data.location,
+      blog: data.blog,
+      twitterUsername: data.twitter_username,
+      publicRepos: data.public_repos,
+      followers: data.followers,
+      following: data.following,
+      createdAt: data.created_at,
+    };
+  } catch {
+    return {
+      connected: true,
+      username: account.accountId,
+      avatarUrl: `https://github.com/${encodeURIComponent(account.accountId)}.png`,
+      htmlUrl: `https://github.com/${encodeURIComponent(account.accountId)}`,
+    };
+  }
 }
 
 /**

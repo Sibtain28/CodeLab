@@ -556,6 +556,30 @@ codelab/
     3. HTML transformation, `<base href>` injection, and client-side message script injection.
     4. HTTP runner endpoints (start, status, stop), secret token authentication, and project ID path sanitization.
 
+### Phase 8.8 — GitHub OAuth Login, Repository Onboarding & GitHub-Style User Profile (Completed & Fully Verified)
+- **GitHub OAuth Login Integration ([src/server/auth.ts](file:///Users/sibtainahmedqureshi/codelab/src/server/auth.ts), [src/server/actions/auth.ts](file:///Users/sibtainahmedqureshi/codelab/src/server/actions/auth.ts)):**
+  - Added "Continue with GitHub" button to login and sign-up pages using Better Auth `socialProviders.github`.
+  - Server-side token isolation: scopes include `read:user`, `user:email`, and `repo` for seamless cloning and syncing.
+  - Next.js App Router handler registered at `src/app/api/auth/[...all]/route.ts`.
+  - Graceful fallback: handles setups where OAuth credentials are not yet configured in `.env`, displaying clear configuration instructions while maintaining full email/password sign-in and PAT import options.
+- **Post-Login Repository Onboarding Flow ([src/app/onboarding/github/page.tsx](file:///Users/sibtainahmedqureshi/codelab/src/app/onboarding/github/page.tsx), [src/components/auth/github-onboarding-view.tsx](file:///Users/sibtainahmedqureshi/codelab/src/components/auth/github-onboarding-view.tsx)):**
+  - Automatically loads user's GitHub repositories with visibility tags (Public / Private), description, and language badges.
+  - Search filter and 1-click repository selection.
+  - Direct import into CodeLab with customizable project name and language detection, automatically redirecting to the new IDE workspace or offering a "Skip to Dashboard" button.
+- **GitHub-Style User Profile ([src/app/profile/page.tsx](file:///Users/sibtainahmedqureshi/codelab/src/app/profile/page.tsx), [src/components/profile/user-profile-view.tsx](file:///Users/sibtainahmedqureshi/codelab/src/components/profile/user-profile-view.tsx)):**
+  - Accessible via the profile dropdown menu in the top navigation bar.
+  - Full-featured GitHub profile layout:
+    - **Sidebar:** Large avatar, display name, username (`@username`), bio, followers/following count, company, location, website/blog, Twitter handle, and member since date.
+    - **Overview Tab:** Popular / connected repositories in GitHub card format, language color dots, and CodeLab workspace launcher.
+    - **Repositories Tab:** Searchable list of all repositories with language filters and 1-click "Import to CodeLab" buttons.
+    - **Projects Tab:** List of all active CodeLab projects with role badges and quick workspace launchers.
+- **Fixed Terminal Initialization & Resilience ([runner/dev-session.ts](file:///Users/sibtainahmedqureshi/codelab/runner/dev-session.ts), [src/server/actions/terminal.ts](file:///Users/sibtainahmedqureshi/codelab/src/server/actions/terminal.ts), [src/components/workspace/bottom-panel.tsx](file:///Users/sibtainahmedqureshi/codelab/src/components/workspace/bottom-panel.tsx)):**
+  - **Docker Pre-Check:** Validates Docker availability and returns descriptive, friendly messages if the Docker daemon is stopped.
+  - **Universal Image & Shell Compatibility:** Replaced hardcoded `-u developer` with `-u 1000:1000` and shell fallback `if command -v bash >/dev/null 2>&1; then exec bash --norc -i; else exec sh -i; fi`, ensuring compatibility across both `codelab-dev-env:latest` and lightweight Alpine images (`node:22-alpine`).
+  - **Error Event Handling:** Attached `child.on("error")` to prevent unhandled spawn errors from crashing the runner service.
+  - **UI Error & Observer States:** Replaced indefinite "Initializing dev terminal..." spinner with styled error alerts, diagnostic reason messages, and an interactive "Retry Connection" button.
+  - **Viewer/Observer Support:** Displays an idle state for Viewers without failing permissions or freezing the UI.
+
 ---
 
 ## Automated Verification Status (All Passing)

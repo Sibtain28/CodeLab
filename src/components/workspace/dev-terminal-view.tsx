@@ -175,11 +175,15 @@ export function DevTerminalView({
     ws.onerror = () => {
       setConnectionStatus("disconnected");
       onStatusChangeRef.current?.("disconnected");
+      term.writeln("\r\n\x1b[31m[WebSocket connection error: cannot reach runner service on port 4000]\x1b[0m");
     };
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       setConnectionStatus("disconnected");
       onStatusChangeRef.current?.("disconnected");
+      if (event.code !== 1000 && event.code !== 1005) {
+        term.writeln(`\r\n\x1b[33m[Connection closed (${event.reason || `code ${event.code}`})]\x1b[0m`);
+      }
     };
 
     const dataSub = term.onData((data) => {

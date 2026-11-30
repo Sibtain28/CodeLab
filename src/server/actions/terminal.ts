@@ -53,14 +53,22 @@ export async function createTerminalSessionAction(
       // Non-fatal if DB sync encounters issue
     }
 
-    const runnerRes = await fetch(`${RUNNER_URL}/dev/session/create`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Runner-Secret": RUNNER_SECRET,
-      },
-      body: JSON.stringify({ projectId, userId: user.id, title }),
-    });
+    let runnerRes: Response;
+    try {
+      runnerRes = await fetch(`${RUNNER_URL}/dev/session/create`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Runner-Secret": RUNNER_SECRET,
+        },
+        body: JSON.stringify({ projectId, userId: user.id, title }),
+      });
+    } catch {
+      return {
+        ok: false,
+        error: `Development runner service is unreachable at ${RUNNER_URL}. Please start the runner using "npm run runner" or "npm run dev:all".`,
+      };
+    }
 
     if (!runnerRes.ok) {
       const errJson = (await runnerRes.json().catch(() => ({}))) as { error?: string };

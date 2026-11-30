@@ -17,6 +17,10 @@ import { getDb } from "./db";
  */
 function createAuth() {
   const { authSecret, authUrl } = requireConfig();
+  const githubClientId = process.env.GITHUB_CLIENT_ID?.trim();
+  const githubClientSecret = process.env.GITHUB_CLIENT_SECRET?.trim();
+  const hasGitHub = Boolean(githubClientId && githubClientSecret);
+
   return betterAuth({
     appName: "CodeLab",
     baseURL: authUrl,
@@ -28,6 +32,15 @@ function createAuth() {
       maxPasswordLength: 128,
       autoSignIn: true,
     },
+    socialProviders: hasGitHub
+      ? {
+          github: {
+            clientId: githubClientId!,
+            clientSecret: githubClientSecret!,
+            scope: ["read:user", "user:email", "repo"],
+          },
+        }
+      : undefined,
     session: {
       expiresIn: 60 * 60 * 24 * 7, // 7 days
       updateAge: 60 * 60 * 24, // refresh expiry at most once a day

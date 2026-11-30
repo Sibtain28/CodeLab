@@ -10,9 +10,11 @@ import { cloneGitHubRepository } from "../git";
 import {
   connectGitHubWithToken,
   disconnectGitHub,
+  getDetailedGitHubProfile,
   getGitHubAccount,
   getGitHubConnectionStatus,
   listGitHubRepositories,
+  type DetailedGitHubProfile,
   type GitHubConnectionStatus,
   type GitHubRepository,
 } from "../github";
@@ -40,6 +42,22 @@ export async function getGitHubStatusAction(): Promise<{
 
     const status = await getGitHubConnectionStatus(user.id);
     return { ok: true, status };
+  } catch (err) {
+    return { ok: false, error: accessMessage(err) };
+  }
+}
+
+export async function getDetailedGitHubProfileAction(): Promise<{
+  ok: boolean;
+  profile?: DetailedGitHubProfile;
+  error?: string;
+}> {
+  try {
+    const user = await getCurrentUser();
+    if (!user) throw new AccessError("unauthenticated");
+
+    const profile = await getDetailedGitHubProfile(user.id);
+    return { ok: true, profile };
   } catch (err) {
     return { ok: false, error: accessMessage(err) };
   }

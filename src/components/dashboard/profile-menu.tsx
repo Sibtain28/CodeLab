@@ -67,8 +67,14 @@ export function ProfileMenu({
           >
             Keyboard shortcuts
           </MenuItem>
-          <MenuItem icon={<UserRound />} disabled hint="Soon">
-            Profile
+          <MenuItem
+            icon={<UserRound />}
+            onSelect={() => {
+              close();
+              router.push("/profile");
+            }}
+          >
+            Your profile
           </MenuItem>
           <MenuItem icon={<Settings />} disabled hint="Soon">
             Settings

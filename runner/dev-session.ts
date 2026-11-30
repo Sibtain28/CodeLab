@@ -89,6 +89,15 @@ export async function ensureProjectDevContainer(projectId: string): Promise<stri
     existing.idleTimer = undefined;
   }
 
+  // Verify Docker is accessible before attempting container actions
+  try {
+    await execFileAsync("docker", ["version"], { timeout: 4000 });
+  } catch {
+    throw new Error(
+      "Docker daemon is not running or accessible. Please ensure Docker is running to use the development terminal.",
+    );
+  }
+
   // Check if container is running
   try {
     const { stdout } = await execFileAsync("docker", [
@@ -183,7 +192,7 @@ export async function createDevTerminalSession(params: {
     "exec",
     "-i",
     "-u",
-    "developer",
+    "1000:1000",
     "-w",
     "/workspace",
     "-e",
@@ -193,9 +202,9 @@ export async function createDevTerminalSession(params: {
     "-e",
     `LINES=${rows}`,
     containerName,
-    "/bin/bash",
-    "--norc",
-    "-i",
+    "/bin/sh",
+    "-c",
+    "if command -v bash >/dev/null 2>&1; then exec bash --norc -i; else exec sh -i; fi",
   ];
 
   if (hasPtyBridge) {
@@ -257,6 +266,18 @@ export async function createDevTerminalSession(params: {
 
   child.stdout?.on("data", handleOutput);
   child.stderr?.on("data", handleOutput);
+
+  child.on("error", (err) => {
+    const errorText = `\r\n\x1b[31m[Terminal Process Error: ${err.message}]\x1b[0m\r\n`;
+    const msg: DevTerminalServerMessage = { type: "stderr", data: errorText };
+    for (const socket of session.sockets) {
+      if (socket.readyState === 1) {
+        socket.send(JSON.stringify(msg));
+      }
+    }
+    devSessions.delete(sessionId);
+    checkProjectIdle(projectId);
+  });
 
   child.on("close", (exitCode) => {
     const msg: DevTerminalServerMessage = { type: "exit", exitCode: exitCode ?? 0 };
