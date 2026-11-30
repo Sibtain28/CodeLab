@@ -44,8 +44,16 @@ export function ImportGitHubDialog({
   open: boolean;
   onClose: () => void;
 }) {
-  if (!open) return null;
-  return <ImportGitHubDialogContent onClose={onClose} />;
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Import from GitHub"
+      description="Clone and connect a repository from your GitHub account into a new CodeLab workspace."
+    >
+      <ImportGitHubDialogContent onClose={onClose} />
+    </Modal>
+  );
 }
 
 function ImportGitHubDialogContent({ onClose }: { onClose: () => void }) {
@@ -197,13 +205,7 @@ function ImportGitHubDialogContent({ onClose }: { onClose: () => void }) {
   );
 
   return (
-    <Modal
-      open={true}
-      onClose={onClose}
-      title="Import from GitHub"
-      description="Clone and connect a repository from your GitHub account into a new CodeLab workspace."
-    >
-      <div className="space-y-4 pt-1">
+    <div className="space-y-4 pt-1">
         {statusLoading ? (
           <div className="flex items-center justify-center py-12 text-fg-subtle text-[12.5px]">
             <LoaderCircle className="h-4 w-4 animate-spin mr-2 text-accent" />
@@ -418,7 +420,6 @@ function ImportGitHubDialogContent({ onClose }: { onClose: () => void }) {
           </div>
         )}
       </div>
-    </Modal>
   );
 }
 
@@ -428,6 +429,25 @@ export function ConnectGitHubModal({
   onConnected,
 }: {
   open: boolean;
+  onClose: () => void;
+  onConnected?: () => void;
+}) {
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Connect GitHub Account"
+      description="Connect your GitHub account to push, pull, and sync repositories directly within CodeLab."
+    >
+      <ConnectGitHubForm onClose={onClose} onConnected={onConnected} />
+    </Modal>
+  );
+}
+
+function ConnectGitHubForm({
+  onClose,
+  onConnected,
+}: {
   onClose: () => void;
   onConnected?: () => void;
 }) {
@@ -456,60 +476,53 @@ export function ConnectGitHubModal({
   };
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Connect GitHub Account"
-      description="Connect your GitHub account to push, pull, and sync repositories directly within CodeLab."
-    >
-      <form onSubmit={handleConnect} className="space-y-4 pt-1">
-        <div className="rounded-lg border border-line bg-canvas p-3.5 text-[12px] leading-5 text-fg-muted">
-          <p className="font-medium text-fg mb-1 flex items-center gap-1.5">
-            <GitHubIcon className="h-4 w-4" /> Secure GitHub Authentication
-          </p>
-          <p>
-            Generate a Personal Access Token on GitHub with <code className="font-mono text-accent">repo</code> scope.
-            Your token is stored safely on the server and is never exposed to the client.
-          </p>
-          <a
-            href="https://github.com/settings/tokens/new?scopes=repo,read:user&description=CodeLab%20IDE"
-            target="_blank"
-            rel="noreferrer"
-            className="mt-2 inline-flex items-center gap-1 text-[11.5px] font-medium text-accent hover:underline"
-          >
-            Create Personal Access Token on GitHub <ExternalLink className="h-3 w-3" />
-          </a>
-        </div>
+    <form onSubmit={handleConnect} className="space-y-4 pt-1">
+      <div className="rounded-lg border border-line bg-canvas p-3.5 text-[12px] leading-5 text-fg-muted">
+        <p className="font-medium text-fg mb-1 flex items-center gap-1.5">
+          <GitHubIcon className="h-4 w-4" /> Secure GitHub Authentication
+        </p>
+        <p>
+          Generate a Personal Access Token on GitHub with <code className="font-mono text-accent">repo</code> scope.
+          Your token is stored safely on the server and is never exposed to the client.
+        </p>
+        <a
+          href="https://github.com/settings/tokens/new?scopes=repo,read:user&description=CodeLab%20IDE"
+          target="_blank"
+          rel="noreferrer"
+          className="mt-2 inline-flex items-center gap-1 text-[11.5px] font-medium text-accent hover:underline"
+        >
+          Create Personal Access Token on GitHub <ExternalLink className="h-3 w-3" />
+        </a>
+      </div>
 
-        <Field label="Personal Access Token" htmlFor="github-modal-token-input" error={error || undefined}>
-          <input
-            id="github-modal-token-input"
-            type="password"
-            placeholder="ghp_xxxxxxxxxxxxxxxxxxxx or github_pat_..."
-            value={tokenInput}
-            onChange={(e) => setTokenInput(e.target.value)}
-            className={inputClasses}
-            disabled={connecting}
-            autoFocus
-          />
-        </Field>
+      <Field label="Personal Access Token" htmlFor="github-modal-token-input" error={error || undefined}>
+        <input
+          id="github-modal-token-input"
+          type="password"
+          placeholder="ghp_xxxxxxxxxxxxxxxxxxxx or github_pat_..."
+          value={tokenInput}
+          onChange={(e) => setTokenInput(e.target.value)}
+          className={inputClasses}
+          disabled={connecting}
+          autoFocus
+        />
+      </Field>
 
-        <ModalActions>
-          <Button type="button" variant="secondary" onClick={onClose} disabled={connecting}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary" disabled={connecting || !tokenInput.trim()}>
-            {connecting ? (
-              <>
-                <LoaderCircle className="h-3.5 w-3.5 animate-spin mr-1.5" />
-                Connecting...
-              </>
-            ) : (
-              "Connect GitHub"
-            )}
-          </Button>
-        </ModalActions>
-      </form>
-    </Modal>
+      <ModalActions>
+        <Button type="button" variant="secondary" onClick={onClose} disabled={connecting}>
+          Cancel
+        </Button>
+        <Button type="submit" variant="primary" disabled={connecting || !tokenInput.trim()}>
+          {connecting ? (
+            <>
+              <LoaderCircle className="h-3.5 w-3.5 animate-spin mr-1.5" />
+              Connecting...
+            </>
+          ) : (
+            "Connect GitHub"
+          )}
+        </Button>
+      </ModalActions>
+    </form>
   );
 }

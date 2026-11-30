@@ -31,7 +31,7 @@ export function Modal({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  const [session, setSession] = useState(0);
+  const [session, setSession] = useState(open ? 1 : 0);
   const [prevOpen, setPrevOpen] = useState(open);
 
   // Derive a new session id when the dialog transitions to open.

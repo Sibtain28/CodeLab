@@ -132,9 +132,19 @@ function detectLanguage(repoLanguage: string | null | undefined): Language {
 }
 
 function sanitizeSlug(name: string): string {
-  const base = name.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
-  if (base.length < 3) return `${base}-repo`.slice(0, 40);
-  return base.slice(0, 40);
+  let base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (base.length < 3) {
+    base = base ? `${base}-repo` : "imported-repo";
+  }
+  base = base.slice(0, 40).replace(/-+$/, "");
+  if (base.length < 3) {
+    base = "imported-repo";
+  }
+  return base;
 }
 
 export async function importGitHubRepositoryAction(input: unknown): Promise<{
@@ -170,7 +180,8 @@ export async function importGitHubRepositoryAction(input: unknown): Promise<{
       where: { ownerId_name: { ownerId: user.id, name: finalName } },
     });
     if (existing) {
-      finalName = `${slugName.slice(0, 32)}-${Date.now().toString().slice(-4)}`;
+      const prefix = slugName.replace(/-+$/, "").slice(0, 32).replace(/-+$/, "");
+      finalName = `${prefix}-${Date.now().toString().slice(-4)}`;
     }
 
     // Create project container in DB
