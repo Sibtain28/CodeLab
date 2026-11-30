@@ -4,16 +4,25 @@ import { z } from "zod";
 import { SetupRequiredError } from "../config";
 import { AccessError, requireProjectAccess } from "../dal";
 import {
+  abortMerge,
   commitStaged,
   createBranch,
   deleteBranch,
+  fetchFromRemote,
   getCommitDetails,
   getCommitHistory,
   getFileDiff,
+  getMergeConflicts,
   getProjectGitStatus,
+  getRemoteStatus,
   initGitRepository,
   listBranches,
+  pullFromRemote,
+  pushToRemote,
+  removeRemoteOrigin,
+  resolveMergeConflict,
   restoreFileFromCommit,
+  setRemoteOrigin,
   stageAll,
   stageFiles,
   switchBranch,
@@ -21,8 +30,11 @@ import {
   unstageFiles,
   type FileDiffResult,
   type GitCommitItem,
+  type GitRemoteStatus,
   type GitStatusResult,
+  type MergeConflictDetail,
 } from "../git";
+import { getGitHubAccount } from "../github";
 
 function accessMessage(error: unknown): string {
   if (error instanceof SetupRequiredError) return "The database isn't configured yet.";
@@ -349,6 +361,253 @@ export async function restoreFileAction(input: unknown): Promise<{
       user.id,
     );
     return { ok: true, restored };
+  } catch (error) {
+    return { ok: false, error: accessMessage(error) };
+  }
+}
+
+export async function getGitRemoteStatusAction(projectIdInput: unknown): Promise<{
+  ok: boolean;
+  status?: GitRemoteStatus;
+  error?: string;
+}> {
+  const parsed = projectIdSchema.safeParse(projectIdInput);
+  if (!parsed.success) {
+    return { ok: false, error: "Invalid project ID." };
+  }
+
+  try {
+    const { projectId } = await requireProjectAccess(parsed.data);
+    const status = await getRemoteStatus(projectId);
+    return { ok: true, status };
+  } catch (error) {
+    return { ok: false, error: accessMessage(error) };
+  }
+}
+
+const remoteUrlSchema = z.string().trim().min(1, "Remote URL is required.");
+
+export async function setRemoteOriginAction(
+  projectIdInput: unknown,
+  remoteUrlInput: unknown,
+): Promise<{ ok: boolean; error?: string }> {
+  const parsedPid = projectIdSchema.safeParse(projectIdInput);
+  const parsedUrl = remoteUrlSchema.safeParse(remoteUrlInput);
+  if (!parsedPid.success || !parsedUrl.success) {
+    return { ok: false, error: "Invalid project ID or remote URL." };
+  }
+
+  try {
+    const { projectId } = await requireProjectAccess(parsedPid.data, { write: true });
+    await setRemoteOrigin(projectId, parsedUrl.data);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: accessMessage(error) };
+  }
+}
+
+export async function removeRemoteOriginAction(projectIdInput: unknown): Promise<{ ok: boolean; error?: string }> {
+  const parsedPid = projectIdSchema.safeParse(projectIdInput);
+  if (!parsedPid.success) {
+    return { ok: false, error: "Invalid project ID." };
+  }
+
+  try {
+    const { projectId } = await requireProjectAccess(parsedPid.data, { write: true });
+    await removeRemoteOrigin(projectId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: accessMessage(error) };
+  }
+}
+
+export async function fetchRemoteAction(
+  projectIdInput: unknown,
+  remoteInput?: unknown,
+): Promise<{ ok: boolean; error?: string }> {
+  const parsedPid = projectIdSchema.safeParse(projectIdInput);
+  if (!parsedPid.success) {
+    return { ok: false, error: "Invalid project ID." };
+  }
+  const remote = typeof remoteInput === "string" ? remoteInput : "origin";
+
+  try {
+    const { projectId, user } = await requireProjectAccess(parsedPid.data, { write: true });
+    const ghAccount = await getGitHubAccount(user.id);
+    const token = ghAccount?.accessToken || undefined;
+
+    return await fetchFromRemote(projectId, { token, remote });
+  } catch (error) {
+    return { ok: false, error: accessMessage(error) };
+  }
+}
+
+export async function pullRemoteAction(
+  projectIdInput: unknown,
+  optionsInput?: { remote?: string; branch?: string },
+): Promise<{
+  ok: boolean;
+  conflict?: boolean;
+  conflicts?: string[];
+  error?: string;
+}> {
+  const parsedPid = projectIdSchema.safeParse(projectIdInput);
+  if (!parsedPid.success) {
+    return { ok: false, error: "Invalid project ID." };
+  }
+
+  try {
+    const { projectId, user } = await requireProjectAccess(parsedPid.data, { write: true });
+    const ghAccount = await getGitHubAccount(user.id);
+    const token = ghAccount?.accessToken || undefined;
+
+    return await pullFromRemote(projectId, user.id, {
+      token,
+      remote: optionsInput?.remote,
+      branch: optionsInput?.branch,
+    });
+  } catch (error) {
+    return { ok: false, error: accessMessage(error) };
+  }
+}
+
+export async function pushRemoteAction(
+  projectIdInput: unknown,
+  optionsInput?: { remote?: string; branch?: string; force?: boolean },
+): Promise<{
+  ok: boolean;
+  error?: string;
+}> {
+  const parsedPid = projectIdSchema.safeParse(projectIdInput);
+  if (!parsedPid.success) {
+    return { ok: false, error: "Invalid project ID." };
+  }
+
+  try {
+    const { projectId, user } = await requireProjectAccess(parsedPid.data, { write: true });
+    const ghAccount = await getGitHubAccount(user.id);
+    const token = ghAccount?.accessToken || undefined;
+
+    return await pushToRemote(projectId, {
+      token,
+      remote: optionsInput?.remote,
+      branch: optionsInput?.branch,
+      force: optionsInput?.force,
+    });
+  } catch (error) {
+    return { ok: false, error: accessMessage(error) };
+  }
+}
+
+export async function syncRemoteAction(
+  projectIdInput: unknown,
+  optionsInput?: { remote?: string; branch?: string },
+): Promise<{
+  ok: boolean;
+  conflict?: boolean;
+  conflicts?: string[];
+  error?: string;
+}> {
+  const parsedPid = projectIdSchema.safeParse(projectIdInput);
+  if (!parsedPid.success) {
+    return { ok: false, error: "Invalid project ID." };
+  }
+
+  try {
+    const { projectId, user } = await requireProjectAccess(parsedPid.data, { write: true });
+    const ghAccount = await getGitHubAccount(user.id);
+    const token = ghAccount?.accessToken || undefined;
+
+    // 1. Pull
+    const pullRes = await pullFromRemote(projectId, user.id, {
+      token,
+      remote: optionsInput?.remote,
+      branch: optionsInput?.branch,
+    });
+    if (!pullRes.ok) {
+      return pullRes;
+    }
+
+    // 2. Push
+    const pushRes = await pushToRemote(projectId, {
+      token,
+      remote: optionsInput?.remote,
+      branch: optionsInput?.branch,
+    });
+    if (!pushRes.ok) {
+      return pushRes;
+    }
+
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: accessMessage(error) };
+  }
+}
+
+export async function getMergeConflictsAction(projectIdInput: unknown): Promise<{
+  ok: boolean;
+  inConflict: boolean;
+  conflicts: MergeConflictDetail[];
+  error?: string;
+}> {
+  const parsedPid = projectIdSchema.safeParse(projectIdInput);
+  if (!parsedPid.success) {
+    return { ok: false, inConflict: false, conflicts: [], error: "Invalid project ID." };
+  }
+
+  try {
+    const { projectId } = await requireProjectAccess(parsedPid.data);
+    const data = await getMergeConflicts(projectId);
+    return { ok: true, inConflict: data.inConflict, conflicts: data.conflicts };
+  } catch (error) {
+    return { ok: false, inConflict: false, conflicts: [], error: accessMessage(error) };
+  }
+}
+
+const resolveConflictSchema = z.object({
+  projectId: projectIdSchema,
+  filePath: filePathSchema,
+  resolution: z.enum(["current", "incoming", "manual"]),
+  customContent: z.string().optional(),
+});
+
+export async function resolveConflictAction(input: unknown): Promise<{
+  ok: boolean;
+  remainingConflicts?: number;
+  error?: string;
+}> {
+  const parsed = resolveConflictSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: "Invalid conflict resolution parameters." };
+  }
+
+  try {
+    const { projectId, user } = await requireProjectAccess(parsed.data.projectId, { write: true });
+    const res = await resolveMergeConflict(
+      projectId,
+      user.id,
+      parsed.data.filePath,
+      parsed.data.resolution,
+      parsed.data.customContent,
+    );
+    return res;
+  } catch (error) {
+    return { ok: false, error: accessMessage(error) };
+  }
+}
+
+export async function abortMergeAction(projectIdInput: unknown): Promise<{
+  ok: boolean;
+  error?: string;
+}> {
+  const parsedPid = projectIdSchema.safeParse(projectIdInput);
+  if (!parsedPid.success) {
+    return { ok: false, error: "Invalid project ID." };
+  }
+
+  try {
+    const { projectId, user } = await requireProjectAccess(parsedPid.data, { write: true });
+    return await abortMerge(projectId, user.id);
   } catch (error) {
     return { ok: false, error: accessMessage(error) };
   }

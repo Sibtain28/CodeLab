@@ -2,41 +2,57 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronDown,
+  ExternalLink,
   GitBranch,
   GitCommit,
   GitFork,
-  History,
+  Globe,
   LoaderCircle,
   Minus,
   Plus,
   RefreshCw,
   RotateCcw,
+  RotateCw,
   Trash2,
+  TriangleAlert,
   X,
 } from "lucide-react";
-import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/button";
-import { FileIcon } from "./file-icon";
+import { Field, Modal, ModalActions, inputClasses } from "@/components/ui/modal";
+import { cn } from "@/lib/cn";
+import { ConnectGitHubModal, GitHubIcon } from "@/components/dashboard/github-dialogs";
 import {
+  abortMergeAction,
   commitAction,
   createBranchAction,
   deleteBranchAction,
+  fetchRemoteAction,
   getCommitDetailsAction,
   getCommitHistoryAction,
   getFileDiffAction,
+  getGitRemoteStatusAction,
   getGitStatusAction,
+  getMergeConflictsAction,
   initGitRepoAction,
   listBranchesAction,
+  pullRemoteAction,
+  pushRemoteAction,
+  resolveConflictAction,
   restoreFileAction,
+  setRemoteOriginAction,
   stageAllAction,
   stageFilesAction,
   switchBranchAction,
+  syncRemoteAction,
   unstageAllAction,
   unstageFilesAction,
 } from "@/server/actions/git";
-import type { GitCommitItem, GitFileStatus, GitStatusResult } from "@/server/git";
+import type { GitCommitItem, GitFileStatus, GitRemoteStatus, GitStatusResult, MergeConflictDetail } from "@/server/git";
+import { FileIcon } from "./file-icon";
 
 export interface SourceControlPanelProps {
   projectId?: string;
@@ -61,9 +77,12 @@ export function SourceControlPanel({
 }: SourceControlPanelProps) {
   const [activeTab, setActiveTab] = useState<"changes" | "history">("changes");
   const [status, setStatus] = useState<GitStatusResult | null>(null);
+  const [remoteStatus, setRemoteStatus] = useState<GitRemoteStatus | null>(null);
+  const [conflicts, setConflicts] = useState<MergeConflictDetail[]>([]);
   const [loading, setLoading] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [commitMessage, setCommitMessage] = useState("");
 
   // Branch switcher state
@@ -71,6 +90,12 @@ export function SourceControlPanel({
   const [showBranchDropdown, setShowBranchDropdown] = useState(false);
   const [newBranchName, setNewBranchName] = useState("");
   const [creatingBranch, setCreatingBranch] = useState(false);
+
+  // Modals state
+  const [showPublishModal, setShowPublishModal] = useState(false);
+  const [showConnectModal, setShowConnectModal] = useState(false);
+  const [publishRemoteUrl, setPublishRemoteUrl] = useState("");
+  const [publishing, setPublishing] = useState(false);
 
   // Commit history state
   const [commits, setCommits] = useState<GitCommitItem[]>([]);
@@ -82,7 +107,7 @@ export function SourceControlPanel({
 
   const commitTextareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Fetch status
+  // Fetch status and remote info
   const refreshStatus = useCallback(async () => {
     if (!projectId) return;
     setLoading(true);
@@ -93,6 +118,18 @@ export function SourceControlPanel({
         setStatus(res.status);
       } else {
         setError(res.error || "Failed to fetch Git status.");
+      }
+
+      // Refresh remote status
+      const remRes = await getGitRemoteStatusAction(projectId);
+      if (remRes.ok && remRes.status) {
+        setRemoteStatus(remRes.status);
+        if (remRes.status.inMergeConflict) {
+          const confRes = await getMergeConflictsAction(projectId);
+          if (confRes.ok) setConflicts(confRes.conflicts);
+        } else {
+          setConflicts([]);
+        }
       }
 
       // Also refresh branches
@@ -230,6 +267,7 @@ export function SourceControlPanel({
 
     setActionLoading(true);
     setError(null);
+    setInfoMessage(null);
     try {
       const res = await commitAction({ projectId, message: msg });
       if (res.ok) {
@@ -241,6 +279,152 @@ export function SourceControlPanel({
       }
     } finally {
       setActionLoading(false);
+    }
+  };
+
+  // Remote operations: Fetch, Pull, Push, Sync
+  const handleFetch = async () => {
+    if (!projectId || readOnly || actionLoading) return;
+    setActionLoading(true);
+    setError(null);
+    setInfoMessage(null);
+    try {
+      const res = await fetchRemoteAction(projectId);
+      if (res.ok) {
+        setInfoMessage("Fetched latest changes from remote.");
+        await refreshStatus();
+      } else {
+        setError(res.error || "Failed to fetch from remote.");
+      }
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handlePull = async () => {
+    if (!projectId || readOnly || actionLoading) return;
+    setActionLoading(true);
+    setError(null);
+    setInfoMessage(null);
+    try {
+      const res = await pullRemoteAction(projectId);
+      if (res.ok) {
+        setInfoMessage("Successfully pulled changes from remote.");
+        await refreshStatus();
+        onBranchSwitched?.();
+      } else if (res.conflict) {
+        setError("Merge conflicts detected during pull. Please resolve conflicts below.");
+        await refreshStatus();
+      } else {
+        setError(res.error || "Failed to pull from remote.");
+      }
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handlePush = async () => {
+    if (!projectId || readOnly || actionLoading) return;
+    setActionLoading(true);
+    setError(null);
+    setInfoMessage(null);
+    try {
+      const res = await pushRemoteAction(projectId);
+      if (res.ok) {
+        setInfoMessage("Successfully pushed commits to remote.");
+        await refreshStatus();
+      } else {
+        setError(res.error || "Failed to push to remote.");
+      }
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleSync = async () => {
+    if (!projectId || readOnly || actionLoading) return;
+    setActionLoading(true);
+    setError(null);
+    setInfoMessage(null);
+    try {
+      const res = await syncRemoteAction(projectId);
+      if (res.ok) {
+        setInfoMessage("Synchronized with remote successfully.");
+        await refreshStatus();
+        onBranchSwitched?.();
+      } else if (res.conflict) {
+        setError("Merge conflicts detected during sync. Please resolve conflicts below.");
+        await refreshStatus();
+      } else {
+        setError(res.error || "Failed to sync with remote.");
+      }
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // Conflict Resolution
+  const handleResolveConflict = async (filePath: string, resolution: "current" | "incoming") => {
+    if (!projectId || readOnly || actionLoading) return;
+    setActionLoading(true);
+    setError(null);
+    try {
+      const res = await resolveConflictAction({
+        projectId,
+        filePath,
+        resolution,
+      });
+      if (res.ok) {
+        await refreshStatus();
+        onBranchSwitched?.();
+      } else {
+        setError(res.error || "Failed to resolve conflict.");
+      }
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleAbortMerge = async () => {
+    if (!projectId || readOnly || actionLoading) return;
+    if (!window.confirm("Abort the current merge? All merge conflict resolutions will be discarded.")) {
+      return;
+    }
+    setActionLoading(true);
+    setError(null);
+    try {
+      const res = await abortMergeAction(projectId);
+      if (res.ok) {
+        setInfoMessage("Merge aborted.");
+        await refreshStatus();
+        onBranchSwitched?.();
+      } else {
+        setError(res.error || "Failed to abort merge.");
+      }
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // Publish / Link Remote Origin
+  const handlePublishRemote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!projectId || !publishRemoteUrl.trim() || publishing) return;
+    setPublishing(true);
+    setError(null);
+    try {
+      const res = await setRemoteOriginAction(projectId, publishRemoteUrl.trim());
+      if (res.ok) {
+        setShowPublishModal(false);
+        setPublishRemoteUrl("");
+        await refreshStatus();
+        // Attempt initial push
+        await handlePush();
+      } else {
+        setError(res.error || "Failed to set remote repository.");
+      }
+    } finally {
+      setPublishing(false);
     }
   };
 
@@ -348,20 +532,24 @@ export function SourceControlPanel({
     }
   };
 
+  // Checkout remote branch as local tracking branch
+  const handleCheckoutRemoteBranch = async (remoteBranchName: string) => {
+    const localName = remoteBranchName.replace(/^origin\//, "");
+    await handleSwitchBranch(localName);
+  };
+
   // Create branch
   const handleCreateBranch = async () => {
-    if (!projectId || readOnly) return;
-    const name = newBranchName.trim();
-    if (!name) return;
-
+    if (!projectId || readOnly || !newBranchName.trim()) return;
     setActionLoading(true);
     setError(null);
     try {
-      const res = await createBranchAction({ projectId, branchName: name });
+      const res = await createBranchAction({ projectId, branchName: newBranchName.trim() });
       if (res.ok) {
+        const created = newBranchName.trim();
         setNewBranchName("");
         setCreatingBranch(false);
-        await handleSwitchBranch(name);
+        await handleSwitchBranch(created);
       } else {
         setError(res.error || "Failed to create branch.");
       }
@@ -374,9 +562,10 @@ export function SourceControlPanel({
   const handleDeleteBranch = async (branchName: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (!projectId || readOnly) return;
-    if (!window.confirm(`Delete local branch "${branchName}"?`)) return;
+    if (!window.confirm(`Delete branch "${branchName}"?`)) return;
 
     setActionLoading(true);
+    setError(null);
     try {
       const res = await deleteBranchAction({ projectId, branchName });
       if (res.ok) {
@@ -389,8 +578,8 @@ export function SourceControlPanel({
     }
   };
 
-  // Toggle commit expand in history
-  const handleToggleCommit = async (hash: string) => {
+  // Toggle commit expand
+  const handleToggleExpandCommit = async (hash: string) => {
     if (expandedCommit === hash) {
       setExpandedCommit(null);
       return;
@@ -425,7 +614,7 @@ export function SourceControlPanel({
         <GitFork className="h-10 w-10 mb-3 text-muted-foreground/60" />
         <p className="font-semibold text-sm text-foreground">No Git Repository</p>
         <p className="mt-1.5 max-w-[220px] text-muted-foreground">
-          Initialize a Git repository to track file changes, create branches, and maintain version history.
+          Initialize a Git repository to track file changes, connect to GitHub, and collaborate with version control.
         </p>
         {!readOnly && (
           <Button
@@ -448,7 +637,7 @@ export function SourceControlPanel({
 
   return (
     <div className="flex flex-col h-full w-full bg-background select-none text-xs">
-      {/* Header */}
+      {/* Top Header */}
       <div className="flex items-center justify-between px-3 py-2 border-b border-border/50 shrink-0">
         <div className="flex items-center gap-1.5 font-medium text-foreground tracking-wide uppercase text-[11px]">
           <span>Source Control</span>
@@ -472,9 +661,9 @@ export function SourceControlPanel({
         </div>
       </div>
 
-      {/* Branch selector & Tab header */}
-      <div className="px-3 py-1.5 border-b border-border/40 bg-muted/20 flex flex-col gap-2 shrink-0">
-        {/* Branch row */}
+      {/* Branch selector & Remote status */}
+      <div className="px-3 py-2 border-b border-border/40 bg-muted/20 flex flex-col gap-2 shrink-0">
+        {/* Branch dropdown */}
         <div className="relative">
           <button
             type="button"
@@ -493,7 +682,7 @@ export function SourceControlPanel({
             <div className="absolute top-full left-0 right-0 mt-1 z-50 rounded-md border border-border bg-popover p-1 shadow-md">
               <div className="max-h-48 overflow-y-auto space-y-0.5">
                 <div className="px-2 py-1 text-[10px] font-semibold text-muted-foreground uppercase">
-                  Branches
+                  Local Branches
                 </div>
                 {branches.map((b) => (
                   <div
@@ -520,6 +709,25 @@ export function SourceControlPanel({
                     )}
                   </div>
                 ))}
+
+                {/* Remote Branches */}
+                {remoteStatus?.remoteBranches && remoteStatus.remoteBranches.length > 0 && (
+                  <>
+                    <div className="border-t border-border mt-1 pt-1 px-2 py-1 text-[10px] font-semibold text-muted-foreground uppercase flex items-center gap-1">
+                      <Globe className="h-3 w-3 text-muted-foreground" /> Remote Branches
+                    </div>
+                    {remoteStatus.remoteBranches.map((rb) => (
+                      <div
+                        key={rb}
+                        onClick={() => handleCheckoutRemoteBranch(rb)}
+                        className="flex items-center justify-between px-2 py-1 rounded text-[11px] cursor-pointer hover:bg-accent hover:text-accent-foreground text-muted-foreground"
+                        title={`Checkout ${rb}`}
+                      >
+                        <span className="truncate font-mono">{rb}</span>
+                      </div>
+                    ))}
+                  </>
+                )}
               </div>
 
               {!readOnly && (
@@ -570,6 +778,111 @@ export function SourceControlPanel({
           )}
         </div>
 
+        {/* Remote Origin & Sync Controls */}
+        <div className="flex items-center justify-between px-2 py-1.5 rounded bg-background border border-border/60 text-[11px]">
+          {remoteStatus?.hasRemote ? (
+            <>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <GitHubIcon className="h-3.5 w-3.5 text-foreground shrink-0" />
+                {remoteStatus.remoteRepo ? (
+                  <a
+                    href={`https://github.com/${remoteStatus.remoteRepo}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="truncate font-mono text-[11px] font-medium text-foreground hover:underline flex items-center gap-1"
+                    title={remoteStatus.remoteUrl}
+                  >
+                    <span className="truncate">{remoteStatus.remoteRepo}</span>
+                    <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-70" />
+                  </a>
+                ) : (
+                  <span className="truncate font-mono text-[11px] text-foreground">{remoteStatus.remoteUrl}</span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0 ml-2">
+                {/* Ahead / Behind count */}
+                {(remoteStatus.ahead > 0 || remoteStatus.behind > 0) && (
+                  <span className="flex items-center gap-1 text-[10px] font-mono px-1 py-0.5 rounded bg-muted/60 text-muted-foreground mr-1">
+                    {remoteStatus.ahead > 0 && <span title={`${remoteStatus.ahead} commits ahead to push`}>↑{remoteStatus.ahead}</span>}
+                    {remoteStatus.behind > 0 && <span title={`${remoteStatus.behind} commits behind to pull`}>↓{remoteStatus.behind}</span>}
+                  </span>
+                )}
+
+                {/* Sync action */}
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={handleSync}
+                    disabled={actionLoading}
+                    className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
+                    title="Sync (Pull then Push)"
+                  >
+                    <RotateCw className={cn("h-3 w-3", actionLoading && "animate-spin")} />
+                    <span>Sync</span>
+                  </button>
+                )}
+
+                {/* Fetch */}
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={handleFetch}
+                    disabled={actionLoading}
+                    className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
+                    title="Fetch latest from remote"
+                  >
+                    <RefreshCw className={cn("h-3 w-3", actionLoading && "animate-spin")} />
+                  </button>
+                )}
+
+                {/* Pull */}
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={handlePull}
+                    disabled={actionLoading}
+                    className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
+                    title="Pull latest changes"
+                  >
+                    <ArrowDown className="h-3 w-3" />
+                  </button>
+                )}
+
+                {/* Push */}
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={handlePush}
+                    disabled={actionLoading}
+                    className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
+                    title="Push commits to GitHub"
+                  >
+                    <ArrowUp className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="flex items-center justify-between w-full">
+              <div className="flex items-center gap-1.5 text-muted-foreground text-[11px]">
+                <GitHubIcon className="h-3.5 w-3.5 shrink-0" />
+                <span>No remote repository</span>
+              </div>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => setShowPublishModal(true)}
+                  className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Connect GitHub</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Tab Switcher: Changes vs History */}
         <div className="flex border border-border/60 rounded p-0.5 bg-background">
           <button
@@ -599,77 +912,130 @@ export function SourceControlPanel({
         </div>
       </div>
 
-      {/* Error alert banner */}
-      {error && (
-        <div className="px-3 py-1.5 bg-rose-500/10 border-b border-rose-500/20 text-rose-400 text-[11px] flex items-center justify-between shrink-0">
-          <span className="truncate">{error}</span>
-          <button type="button" onClick={() => setError(null)} className="ml-2 hover:text-rose-300">
+      {/* Notifications: Info & Error */}
+      {infoMessage && (
+        <div className="mx-3 mt-2 p-2 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-[11px] flex items-center justify-between">
+          <span>{infoMessage}</span>
+          <button type="button" onClick={() => setInfoMessage(null)} className="p-0.5 hover:opacity-75">
             <X className="h-3 w-3" />
           </button>
         </div>
       )}
 
-      {/* Main Content Area */}
+      {error && (
+        <div className="mx-3 mt-2 p-2 rounded bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-[11px] flex items-center justify-between">
+          <span className="truncate pr-1">{error}</span>
+          <button type="button" onClick={() => setError(null)} className="p-0.5 hover:opacity-75 shrink-0">
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
+      {/* Active Merge Conflict Banner & Resolution UI */}
+      {remoteStatus?.inMergeConflict && (
+        <div className="m-3 p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-[11.5px] text-amber-600 dark:text-amber-400 shrink-0">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 font-semibold">
+              <TriangleAlert className="h-4 w-4 shrink-0 text-amber-500" />
+              <span>Merge Conflicts ({conflicts.length})</span>
+            </div>
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={handleAbortMerge}
+                disabled={actionLoading}
+                className="text-[10.5px] text-rose-500 hover:underline font-medium"
+              >
+                Abort Merge
+              </button>
+            )}
+          </div>
+          <p className="mt-1 text-[11px] text-muted-foreground leading-4">
+            Resolve conflicts below or edit in the code editor, then commit to complete the merge.
+          </p>
+
+          <div className="mt-2 space-y-1.5">
+            {conflicts.map((c) => (
+              <div key={c.path} className="p-2 rounded bg-background border border-amber-500/20 text-foreground">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[11px] font-medium truncate">{c.path}</span>
+                  <span className="text-[10px] text-amber-500 font-semibold">{c.conflictCount} conflict(s)</span>
+                </div>
+                {!readOnly && (
+                  <div className="flex items-center gap-1.5 mt-2">
+                    <button
+                      type="button"
+                      onClick={() => handleResolveConflict(c.path, "current")}
+                      disabled={actionLoading}
+                      className="flex-1 py-1 px-1.5 rounded text-[10.5px] font-medium bg-muted hover:bg-muted/80 text-foreground border border-border"
+                      title="Keep current local branch changes"
+                    >
+                      Accept Current (Ours)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleResolveConflict(c.path, "incoming")}
+                      disabled={actionLoading}
+                      className="flex-1 py-1 px-1.5 rounded text-[10.5px] font-medium bg-primary/10 hover:bg-primary/20 text-primary border border-primary/20"
+                      title="Accept incoming remote changes"
+                    >
+                      Accept Incoming (Theirs)
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Main Tab Views */}
       {activeTab === "changes" ? (
-        <div className="flex-1 overflow-y-auto p-2 space-y-3">
+        <div className="flex-1 overflow-y-auto px-2 py-2 space-y-3">
           {/* Commit Message Box */}
           {!readOnly && (
-            <div className="space-y-1.5">
+            <div className="p-2 rounded border border-border/60 bg-muted/15 space-y-2">
               <textarea
                 ref={commitTextareaRef}
                 value={commitMessage}
                 onChange={(e) => setCommitMessage(e.target.value)}
+                placeholder="Message (Cmd+Enter to commit)"
+                className="w-full h-14 p-1.5 rounded bg-background border border-border/80 text-foreground text-xs resize-none focus:outline-none focus:ring-1 focus:ring-primary"
                 onKeyDown={(e) => {
                   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                     e.preventDefault();
                     handleCommit();
                   }
                 }}
-                placeholder="Commit message (Cmd+Enter to commit)"
-                rows={2}
-                className="w-full resize-none rounded border border-border/80 bg-background p-2 text-xs text-foreground placeholder:text-muted-foreground/60 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
               />
               <Button
                 size="sm"
+                variant="primary"
                 className="w-full h-7 text-xs font-medium"
-                disabled={actionLoading || !commitMessage.trim() || !status?.staged.length}
+                disabled={actionLoading || !commitMessage.trim() || !status || status.staged.length === 0}
                 onClick={handleCommit}
               >
                 {actionLoading ? (
-                  <LoaderCircle className="h-3 w-3 animate-spin mr-1" />
+                  <LoaderCircle className="h-3.5 w-3.5 animate-spin mr-1.5" />
                 ) : (
-                  <GitCommit className="h-3 w-3 mr-1" />
+                  <GitCommit className="h-3.5 w-3.5 mr-1.5" />
                 )}
-                Commit ({status?.staged.length || 0})
+                Commit {status && status.staged.length > 0 ? `(${status.staged.length})` : ""}
               </Button>
             </div>
           )}
 
-          {/* Clean State */}
-          {status && status.clean && (
-            <div className="py-8 text-center text-muted-foreground">
-              <Check className="h-6 w-6 mx-auto mb-1 text-emerald-400/80" />
-              <p className="font-medium text-foreground">Working tree clean</p>
-              <p className="text-[11px] mt-0.5">No changes to commit</p>
-            </div>
-          )}
-
-          {/* Section: Staged Changes */}
+          {/* Staged Changes Accordion */}
           {status && status.staged.length > 0 && (
-            <div className="space-y-0.5">
-              <div className="flex items-center justify-between px-1 py-0.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
-                <div className="flex items-center gap-1">
-                  <span>Staged Changes</span>
-                  <span className="rounded-full bg-emerald-500/15 px-1 text-emerald-400 font-mono text-[9px]">
-                    {status.staged.length}
-                  </span>
-                </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between px-1 py-0.5 text-[10px] font-semibold text-muted-foreground uppercase">
+                <span>Staged Changes ({status.staged.length})</span>
                 {!readOnly && (
                   <button
                     type="button"
                     onClick={handleUnstageAll}
                     disabled={actionLoading}
-                    className="hover:text-foreground p-0.5"
+                    className="hover:text-foreground p-0.5 rounded"
                     title="Unstage all changes"
                   >
                     <Minus className="h-3 w-3" />
@@ -684,7 +1050,7 @@ export function SourceControlPanel({
                     readOnly={readOnly}
                     onOpenDiff={() => handleOpenFileDiff(file)}
                     onAction={() => handleUnstageFile(file.path)}
-                    actionIcon={<Minus className="h-3 w-3 text-amber-400" />}
+                    actionIcon={<Minus className="h-3 w-3" />}
                     actionTooltip="Unstage change"
                   />
                 ))}
@@ -692,22 +1058,17 @@ export function SourceControlPanel({
             </div>
           )}
 
-          {/* Section: Changes (Modified/Deleted unstaged) */}
+          {/* Working Tree Changes Accordion */}
           {status && status.unstaged.length > 0 && (
-            <div className="space-y-0.5">
-              <div className="flex items-center justify-between px-1 py-0.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
-                <div className="flex items-center gap-1">
-                  <span>Changes</span>
-                  <span className="rounded-full bg-amber-500/15 px-1 text-amber-400 font-mono text-[9px]">
-                    {status.unstaged.length}
-                  </span>
-                </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between px-1 py-0.5 text-[10px] font-semibold text-muted-foreground uppercase">
+                <span>Changes ({status.unstaged.length})</span>
                 {!readOnly && (
                   <button
                     type="button"
                     onClick={handleStageAll}
                     disabled={actionLoading}
-                    className="hover:text-foreground p-0.5"
+                    className="hover:text-foreground p-0.5 rounded"
                     title="Stage all changes"
                   >
                     <Plus className="h-3 w-3" />
@@ -722,7 +1083,7 @@ export function SourceControlPanel({
                     readOnly={readOnly}
                     onOpenDiff={() => handleOpenFileDiff(file)}
                     onAction={() => handleStageFile(file.path)}
-                    actionIcon={<Plus className="h-3 w-3 text-emerald-400" />}
+                    actionIcon={<Plus className="h-3 w-3" />}
                     actionTooltip="Stage change"
                   />
                 ))}
@@ -730,22 +1091,17 @@ export function SourceControlPanel({
             </div>
           )}
 
-          {/* Section: Untracked */}
+          {/* Untracked Files Accordion */}
           {status && status.untracked.length > 0 && (
-            <div className="space-y-0.5">
-              <div className="flex items-center justify-between px-1 py-0.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
-                <div className="flex items-center gap-1">
-                  <span>Untracked</span>
-                  <span className="rounded-full bg-sky-500/15 px-1 text-sky-400 font-mono text-[9px]">
-                    {status.untracked.length}
-                  </span>
-                </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between px-1 py-0.5 text-[10px] font-semibold text-muted-foreground uppercase">
+                <span>Untracked Files ({status.untracked.length})</span>
                 {!readOnly && (
                   <button
                     type="button"
                     onClick={handleStageAll}
                     disabled={actionLoading}
-                    className="hover:text-foreground p-0.5"
+                    className="hover:text-foreground p-0.5 rounded"
                     title="Stage all untracked files"
                   >
                     <Plus className="h-3 w-3" />
@@ -760,43 +1116,50 @@ export function SourceControlPanel({
                     readOnly={readOnly}
                     onOpenDiff={() => handleOpenFileDiff(file)}
                     onAction={() => handleStageFile(file.path)}
-                    actionIcon={<Plus className="h-3 w-3 text-emerald-400" />}
-                    actionTooltip="Stage file"
+                    actionIcon={<Plus className="h-3 w-3" />}
+                    actionTooltip="Stage untracked file"
                   />
                 ))}
               </div>
             </div>
           )}
+
+          {/* Clean working tree message */}
+          {status && status.clean && (
+            <div className="py-8 text-center text-xs text-muted-foreground">
+              <p className="font-medium text-foreground">Working tree clean</p>
+              <p className="mt-1 text-[11px]">No local changes detected.</p>
+            </div>
+          )}
         </div>
       ) : (
-        /* History Tab */
-        <div className="flex-1 overflow-y-auto p-2 space-y-1">
+        /* History View */
+        <div className="flex-1 overflow-y-auto px-2 py-2 space-y-2">
           {historyLoading ? (
-            <div className="flex items-center justify-center py-8 text-muted-foreground">
-              <LoaderCircle className="h-4 w-4 animate-spin mr-1.5" />
-              <span>Loading commits...</span>
+            <div className="py-8 text-center text-xs text-muted-foreground">
+              <LoaderCircle className="h-4 w-4 animate-spin mx-auto mb-2 text-primary" />
+              Loading commit history...
             </div>
           ) : commits.length === 0 ? (
-            <div className="py-8 text-center text-muted-foreground">
-              <History className="h-6 w-6 mx-auto mb-1 opacity-50" />
-              <p>No commits yet</p>
+            <div className="py-8 text-center text-xs text-muted-foreground">
+              No commit history found on this branch.
             </div>
           ) : (
             commits.map((commit) => {
               const isExpanded = expandedCommit === commit.hash;
               const details = commitDetails[commit.hash];
+
               return (
                 <div
                   key={commit.hash}
-                  className="rounded border border-border/40 bg-background/50 hover:bg-muted/30 transition-colors"
+                  className="rounded border border-border/60 bg-muted/15 overflow-hidden text-xs"
                 >
-                  {/* Commit row */}
                   <div
-                    onClick={() => handleToggleCommit(commit.hash)}
-                    className="p-2 cursor-pointer select-none"
+                    onClick={() => handleToggleExpandCommit(commit.hash)}
+                    className="p-2 cursor-pointer hover:bg-muted/40 transition-colors"
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="font-medium text-foreground truncate text-[11px]">
+                    <div className="flex items-start justify-between gap-1.5">
+                      <span className="font-semibold text-foreground line-clamp-2">
                         {commit.message}
                       </span>
                       <span className="font-mono text-[10px] text-muted-foreground bg-muted px-1 rounded shrink-0">
@@ -870,6 +1233,74 @@ export function SourceControlPanel({
           )}
         </div>
       )}
+
+      {/* Publish / Link Remote Modal */}
+      <Modal
+        open={showPublishModal}
+        onClose={() => setShowPublishModal(false)}
+        title="Connect to GitHub Repository"
+        description="Link your project to a GitHub repository to push code, pull updates, and sync branches."
+      >
+        <form onSubmit={handlePublishRemote} className="space-y-4 pt-1">
+          <Field label="GitHub Repository URL" htmlFor="publishRemoteUrl">
+            <input
+              id="publishRemoteUrl"
+              type="text"
+              placeholder="https://github.com/username/repository.git"
+              value={publishRemoteUrl}
+              onChange={(e) => setPublishRemoteUrl(e.target.value)}
+              className={inputClasses}
+              autoFocus
+            />
+          </Field>
+
+          <div className="flex items-center justify-between text-[11.5px] text-muted-foreground">
+            <span>Need to connect your GitHub account token?</span>
+            <button
+              type="button"
+              onClick={() => {
+                setShowPublishModal(false);
+                setShowConnectModal(true);
+              }}
+              className="text-primary font-medium hover:underline"
+            >
+              Configure Token
+            </button>
+          </div>
+
+          <ModalActions>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setShowPublishModal(false)}
+              disabled={publishing}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={publishing || !publishRemoteUrl.trim()}
+            >
+              {publishing ? (
+                <>
+                  <LoaderCircle className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                  Linking...
+                </>
+              ) : (
+                "Link & Push to Remote"
+              )}
+            </Button>
+          </ModalActions>
+        </form>
+      </Modal>
+
+      {/* Connect GitHub PAT Modal */}
+      <ConnectGitHubModal
+        open={showConnectModal}
+        onClose={() => setShowConnectModal(false)}
+        onConnected={refreshStatus}
+      />
     </div>
   );
 }

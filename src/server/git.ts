@@ -22,6 +22,7 @@ import {
   readdirSync,
   readFileSync,
   readSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -30,6 +31,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { isValidFilePath, isProjectId } from "@/lib/projects";
+import { getAuthenticatedGitArgs, parseGitHubRemoteUrl, sanitizeGitOutput } from "./github";
 
 const execFileAsync = promisify(execFile);
 
@@ -128,26 +130,34 @@ function getSafeGitEnv(): Record<string, string | undefined> {
 export async function runGit(
   projectId: string,
   args: string[],
-  options?: { cwd?: string; timeout?: number; env?: Record<string, string> },
+  options?: { cwd?: string; timeout?: number; env?: Record<string, string>; token?: string },
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   const repoDir = options?.cwd ?? getProjectRepoDir(projectId);
+  const authArgs = options?.token ? getAuthenticatedGitArgs(options.token) : [];
+  const fullArgs = [...authArgs, ...args];
 
   try {
-    const { stdout, stderr } = await execFileAsync("git", args, {
+    const { stdout, stderr } = await execFileAsync("git", fullArgs, {
       cwd: repoDir,
-      timeout: options?.timeout ?? 15000,
-      maxBuffer: 5 * 1024 * 1024,
+      timeout: options?.timeout ?? 30000,
+      maxBuffer: 10 * 1024 * 1024,
       env: {
         ...getSafeGitEnv(),
         ...options?.env,
       } as NodeJS.ProcessEnv,
     });
 
-    return { stdout: stdout.toString(), stderr: stderr.toString(), exitCode: 0 };
+    return {
+      stdout: sanitizeGitOutput(stdout.toString(), options?.token),
+      stderr: sanitizeGitOutput(stderr.toString(), options?.token),
+      exitCode: 0,
+    };
   } catch (error: unknown) {
     const err = error as { stdout?: string | Buffer; stderr?: string | Buffer; code?: number; message?: string };
-    const stdout = err.stdout ? err.stdout.toString() : "";
-    const stderr = err.stderr ? err.stderr.toString() : err.message ?? "Git command failed";
+    const stdout = err.stdout ? sanitizeGitOutput(err.stdout.toString(), options?.token) : "";
+    const stderr = err.stderr
+      ? sanitizeGitOutput(err.stderr.toString(), options?.token)
+      : sanitizeGitOutput(err.message ?? "Git command failed", options?.token);
     const exitCode = typeof err.code === "number" ? err.code : 1;
     return { stdout, stderr, exitCode };
   }
@@ -878,7 +888,7 @@ export async function switchBranch(
 ): Promise<void> {
   await acquireProjectGitLock(projectId, async () => {
     const name = branchName.trim();
-    if (!name || !BRANCH_NAME_REGEX.test(name) || name.includes("..")) {
+    if (!name || name.startsWith("-") || !BRANCH_NAME_REGEX.test(name) || name.includes("..")) {
       throw new Error("Invalid branch name format.");
     }
 
@@ -891,7 +901,7 @@ export async function switchBranch(
     }
 
     // Checkout target branch
-    const checkoutRes = await runGit(projectId, ["checkout", "--", name]);
+    const checkoutRes = await runGit(projectId, ["checkout", name]);
     if (checkoutRes.exitCode !== 0) {
       throw new Error(checkoutRes.stderr || `Failed to switch to branch "${name}".`);
     }
@@ -915,6 +925,372 @@ export async function deleteBranch(projectId: string, branchName: string): Promi
     const res = await runGit(projectId, ["branch", "-D", "--", name]);
     if (res.exitCode !== 0) {
       throw new Error(res.stderr || `Failed to delete branch "${name}".`);
+    }
+  });
+}
+
+export interface GitRemoteStatus {
+  hasRemote: boolean;
+  remoteUrl?: string;
+  remoteRepo?: string;
+  currentBranch: string;
+  upstreamBranch?: string;
+  ahead: number;
+  behind: number;
+  remoteBranches: string[];
+  inMergeConflict: boolean;
+  conflictingFiles: string[];
+}
+
+export interface MergeConflictDetail {
+  path: string;
+  content: string;
+  conflictCount: number;
+}
+
+/**
+ * Returns remote connection status, ahead/behind counters, remote branches, and active merge conflicts.
+ */
+export async function getRemoteStatus(projectId: string): Promise<GitRemoteStatus> {
+  const repoDir = getProjectRepoDir(projectId);
+  if (!existsSync(join(repoDir, ".git"))) {
+    return {
+      hasRemote: false,
+      currentBranch: "main",
+      ahead: 0,
+      behind: 0,
+      remoteBranches: [],
+      inMergeConflict: false,
+      conflictingFiles: [],
+    };
+  }
+
+  // Current branch
+  const branchRes = await runGit(projectId, ["branch", "--show-current"]);
+  const currentBranch = branchRes.stdout.trim() || "main";
+
+  // Remote URL
+  const remoteRes = await runGit(projectId, ["remote", "get-url", "origin"]);
+  const hasRemote = remoteRes.exitCode === 0 && !!remoteRes.stdout.trim();
+  const remoteUrl = hasRemote ? remoteRes.stdout.trim() : undefined;
+  const parsed = remoteUrl ? parseGitHubRemoteUrl(remoteUrl) : null;
+  const remoteRepo = parsed?.fullName;
+
+  // Remote branches
+  let remoteBranches: string[] = [];
+  if (hasRemote) {
+    const rBranchRes = await runGit(projectId, ["branch", "-r"]);
+    if (rBranchRes.exitCode === 0) {
+      remoteBranches = rBranchRes.stdout
+        .split("\n")
+        .map((b) => b.trim())
+        .filter((b) => b && !b.includes("->"));
+    }
+  }
+
+  // Ahead / behind comparison
+  let ahead = 0;
+  let behind = 0;
+  let upstreamBranch: string | undefined = undefined;
+
+  if (hasRemote) {
+    const upstreamName = `origin/${currentBranch}`;
+    const verifyRes = await runGit(projectId, ["rev-parse", "--verify", "--quiet", upstreamName]);
+    if (verifyRes.exitCode === 0) {
+      upstreamBranch = upstreamName;
+      const countRes = await runGit(projectId, ["rev-list", "--left-right", "--count", `HEAD...${upstreamName}`]);
+      if (countRes.exitCode === 0) {
+        const parts = countRes.stdout.trim().split(/\s+/);
+        if (parts.length >= 2) {
+          ahead = parseInt(parts[0], 10) || 0;
+          behind = parseInt(parts[1], 10) || 0;
+        }
+      }
+    }
+  }
+
+  // Check if in merge conflict
+  const inMergeConflict = existsSync(join(repoDir, ".git", "MERGE_HEAD"));
+  let conflictingFiles: string[] = [];
+  if (inMergeConflict) {
+    const conflictRes = await runGit(projectId, ["diff", "--name-only", "--diff-filter=U"]);
+    if (conflictRes.exitCode === 0) {
+      conflictingFiles = conflictRes.stdout.split("\n").map((f) => f.trim()).filter(Boolean);
+    }
+  }
+
+  return {
+    hasRemote,
+    remoteUrl,
+    remoteRepo,
+    currentBranch,
+    upstreamBranch,
+    ahead,
+    behind,
+    remoteBranches,
+    inMergeConflict,
+    conflictingFiles,
+  };
+}
+
+/** Configures or updates the remote origin URL for a project. */
+export async function setRemoteOrigin(projectId: string, remoteUrl: string): Promise<void> {
+  await acquireProjectGitLock(projectId, async () => {
+    const url = remoteUrl.trim();
+    if (!url) throw new Error("Remote URL cannot be empty.");
+
+    const checkRes = await runGit(projectId, ["remote", "get-url", "origin"]);
+    if (checkRes.exitCode === 0) {
+      const res = await runGit(projectId, ["remote", "set-url", "origin", url]);
+      if (res.exitCode !== 0) throw new Error(res.stderr || "Failed to update remote origin.");
+    } else {
+      const res = await runGit(projectId, ["remote", "add", "origin", url]);
+      if (res.exitCode !== 0) throw new Error(res.stderr || "Failed to add remote origin.");
+    }
+  });
+}
+
+/** Removes the remote origin from a project. */
+export async function removeRemoteOrigin(projectId: string): Promise<void> {
+  await acquireProjectGitLock(projectId, async () => {
+    const res = await runGit(projectId, ["remote", "remove", "origin"]);
+    if (res.exitCode !== 0) {
+      throw new Error(res.stderr || "Failed to remove remote origin.");
+    }
+  });
+}
+
+/** Fetches latest refs from the remote repository. */
+export async function fetchFromRemote(
+  projectId: string,
+  options?: { token?: string; remote?: string },
+): Promise<{ ok: boolean; error?: string }> {
+  return await acquireProjectGitLock(projectId, async () => {
+    const remote = options?.remote || "origin";
+    const res = await runGit(projectId, ["fetch", "--prune", remote], { token: options?.token });
+    if (res.exitCode !== 0) {
+      return { ok: false, error: res.stderr || `Failed to fetch from ${remote}.` };
+    }
+    return { ok: true };
+  });
+}
+
+/** Pulls changes from the remote repository with conflict detection and database synchronization. */
+export async function pullFromRemote(
+  projectId: string,
+  userId: string,
+  options?: { token?: string; remote?: string; branch?: string },
+): Promise<{ ok: boolean; conflict?: boolean; conflicts?: string[]; error?: string }> {
+  return await acquireProjectGitLock(projectId, async () => {
+    const remote = options?.remote || "origin";
+
+    // Get current branch
+    const branchRes = await runGit(projectId, ["branch", "--show-current"]);
+    const currentBranch = branchRes.stdout.trim() || "main";
+    const targetBranch = options?.branch || currentBranch;
+
+    // Run git pull
+    const res = await runGit(projectId, ["pull", remote, targetBranch], { token: options?.token });
+
+    const repoDir = getProjectRepoDir(projectId);
+    const inMergeConflict = existsSync(join(repoDir, ".git", "MERGE_HEAD"));
+
+    if (inMergeConflict) {
+      const conflictRes = await runGit(projectId, ["diff", "--name-only", "--diff-filter=U"]);
+      const conflicts = conflictRes.stdout.split("\n").map((f) => f.trim()).filter(Boolean);
+
+      // Sync disk to database so the user sees conflict markers in the editor
+      await syncDiskToDatabase(projectId, userId);
+
+      return {
+        ok: false,
+        conflict: true,
+        conflicts,
+        error: "Merge conflicts detected. Please resolve conflicts.",
+      };
+    }
+
+    if (res.exitCode !== 0) {
+      return { ok: false, error: res.stderr || `Failed to pull from ${remote}.` };
+    }
+
+    // Synchronize new pulled files back into database
+    await syncDiskToDatabase(projectId, userId);
+
+    return { ok: true };
+  });
+}
+
+/** Pushes local commits to the remote repository. */
+export async function pushToRemote(
+  projectId: string,
+  options?: { token?: string; remote?: string; branch?: string; force?: boolean },
+): Promise<{ ok: boolean; error?: string }> {
+  return await acquireProjectGitLock(projectId, async () => {
+    const remote = options?.remote || "origin";
+    const branchRes = await runGit(projectId, ["branch", "--show-current"]);
+    const currentBranch = branchRes.stdout.trim() || "main";
+    const targetBranch = options?.branch || currentBranch;
+
+    const pushArgs = ["push", "-u", remote, targetBranch];
+    if (options?.force) {
+      pushArgs.push("--force");
+    }
+
+    const res = await runGit(projectId, pushArgs, { token: options?.token });
+    if (res.exitCode !== 0) {
+      let errMsg = res.stderr || `Failed to push to ${remote}.`;
+      if (errMsg.includes("fetch first") || errMsg.includes("non-fast-forward")) {
+        errMsg = "Updates were rejected because the remote contains work you do not have locally. Please Pull before pushing.";
+      }
+      return { ok: false, error: errMsg };
+    }
+
+    return { ok: true };
+  });
+}
+
+/** Returns all conflicting files and their conflict markers if a merge is active. */
+export async function getMergeConflicts(projectId: string): Promise<{
+  inConflict: boolean;
+  conflicts: MergeConflictDetail[];
+}> {
+  const repoDir = getProjectRepoDir(projectId);
+  if (!existsSync(join(repoDir, ".git", "MERGE_HEAD"))) {
+    return { inConflict: false, conflicts: [] };
+  }
+
+  const conflictRes = await runGit(projectId, ["diff", "--name-only", "--diff-filter=U"]);
+  const files = conflictRes.stdout.split("\n").map((f) => f.trim()).filter(Boolean);
+
+  const conflicts: MergeConflictDetail[] = [];
+  for (const filePath of files) {
+    try {
+      const fullPath = join(repoDir, filePath);
+      if (existsSync(fullPath)) {
+        const content = readFileSync(fullPath, "utf8");
+        const count = (content.match(/<<<<<<< /g) || []).length;
+        conflicts.push({
+          path: filePath,
+          content,
+          conflictCount: count,
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return { inConflict: true, conflicts };
+}
+
+/** Resolves a merge conflict for a specific file using either side or custom content. */
+export async function resolveMergeConflict(
+  projectId: string,
+  userId: string,
+  filePath: string,
+  resolution: "current" | "incoming" | "ours" | "theirs" | "manual",
+  customContent?: string,
+): Promise<{ ok: boolean; remainingConflicts: number; error?: string }> {
+  return await acquireProjectGitLock(projectId, async () => {
+    const repoDir = getProjectRepoDir(projectId);
+    const safePath = resolveSafeRepoFilePath(repoDir, filePath);
+
+    if (resolution === "current" || resolution === "ours") {
+      const res = await runGit(projectId, ["checkout", "--ours", "--", filePath]);
+      if (res.exitCode !== 0) {
+        return { ok: false, remainingConflicts: -1, error: res.stderr };
+      }
+      await runGit(projectId, ["add", "--", filePath]);
+    } else if (resolution === "incoming" || resolution === "theirs") {
+      const res = await runGit(projectId, ["checkout", "--theirs", "--", filePath]);
+      if (res.exitCode !== 0) {
+        return { ok: false, remainingConflicts: -1, error: res.stderr };
+      }
+      await runGit(projectId, ["add", "--", filePath]);
+    } else if (resolution === "manual") {
+      if (typeof customContent === "string") {
+        writeFileSync(safePath, customContent, "utf8");
+      }
+      await runGit(projectId, ["add", "--", filePath]);
+    }
+
+    // Flush to DB
+    await syncDiskToDatabase(projectId, userId);
+
+    // Check remaining conflicts
+    const conflictRes = await runGit(projectId, ["diff", "--name-only", "--diff-filter=U"]);
+    const remaining = conflictRes.stdout.split("\n").map((f) => f.trim()).filter(Boolean);
+
+    // If 0 remaining, auto-complete the merge commit if in MERGE_HEAD
+    if (remaining.length === 0 && existsSync(join(repoDir, ".git", "MERGE_HEAD"))) {
+      await runGit(projectId, ["commit", "--no-edit"]);
+      await syncDiskToDatabase(projectId, userId);
+    }
+
+    return { ok: true, remainingConflicts: remaining.length };
+  });
+}
+
+/** Aborts an active merge and returns working tree to previous HEAD. */
+export async function abortMerge(projectId: string, userId: string): Promise<{ ok: boolean; error?: string }> {
+  return await acquireProjectGitLock(projectId, async () => {
+    const repoDir = getProjectRepoDir(projectId);
+    if (!existsSync(join(repoDir, ".git", "MERGE_HEAD"))) {
+      return { ok: true };
+    }
+
+    const res = await runGit(projectId, ["merge", "--abort"]);
+    if (res.exitCode !== 0) {
+      return { ok: false, error: res.stderr || "Failed to abort merge." };
+    }
+
+    await syncDiskToDatabase(projectId, userId);
+    return { ok: true };
+  });
+}
+
+/** Clones a GitHub repository directly into the project repository folder. */
+export async function cloneGitHubRepository(
+  projectId: string,
+  cloneUrl: string,
+  userId: string,
+  token?: string,
+): Promise<{ ok: boolean; error?: string }> {
+  return await acquireProjectGitLock(projectId, async () => {
+    const repoDir = getProjectRepoDir(projectId);
+    mkdirSync(repoDir, { recursive: true });
+
+    // Clean destination if anything exists
+    const entries = readdirSync(repoDir);
+    for (const e of entries) {
+      rmSync(join(repoDir, e), { recursive: true, force: true });
+    }
+
+    const authArgs = token ? getAuthenticatedGitArgs(token) : [];
+    const cloneArgs = [...authArgs, "clone", "--depth", "50", cloneUrl, "."];
+
+    try {
+      await execFileAsync("git", cloneArgs, {
+        cwd: repoDir,
+        timeout: 60000,
+        env: {
+          ...getSafeGitEnv(),
+        } as NodeJS.ProcessEnv,
+      });
+
+      // Configure local git identity
+      await runGit(projectId, ["config", "user.name", "CodeLab User"]);
+      await runGit(projectId, ["config", "user.email", "user@codelab.local"]);
+
+      // Synchronize cloned files into database
+      await syncDiskToDatabase(projectId, userId);
+
+      return { ok: true };
+    } catch (err: unknown) {
+      const error = err as { stderr?: string | Buffer; message?: string };
+      const msg = error.stderr ? error.stderr.toString() : error.message || "Clone failed.";
+      return { ok: false, error: sanitizeGitOutput(msg, token) };
     }
   });
 }

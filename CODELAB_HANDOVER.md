@@ -472,11 +472,42 @@ codelab/
 - **Automated Test Coverage ([tests/terminal.test.ts](file:///Users/sibtainahmedqureshi/codelab/tests/terminal.test.ts)):**
   - **9/9 tests passing**: container provisioning & reuse, multi-terminal session lifecycle, session renaming, HMAC token signing with `sessionId` & `canWrite`, HTTP endpoints & WebSocket interactive Bash execution, canonical tree persistence & mutation from container, sync filter ignoring `node_modules`/`.git`, and session cleanup.
 
+### Phase 8.6 — GitHub Integration & Remote Operations (Completed & Fully Verified)
+- **Secure Server-Side GitHub Auth & Token Engine ([src/server/github.ts](file:///Users/sibtainahmedqureshi/codelab/src/server/github.ts)):**
+  - Uses existing Better Auth PostgreSQL `Account` table (`providerId = "github"`).
+  - Validates GitHub Personal Access Tokens (PAT) directly against the GitHub REST API (`https://api.github.com/user`).
+  - Strict server-side credential isolation: credentials are never passed to the client and never saved to `.git/config` on disk.
+  - Safe in-memory authentication injection: `getAuthenticatedGitArgs` passes credentials transiently per Git invocation using `-c http.extraHeader="Authorization: Basic <base64>"`.
+  - Comprehensive output sanitization: `sanitizeGitOutput` strips PATs, Basic auth strings, and URL-embedded credentials from command errors and logs.
+  - GitHub remote URL parser supporting HTTPS (`.git` suffix or bare, trailing slashes, dots in repository names like `next.js`) and SSH formats.
+- **Remote Operations & Conflict Resolution Engine ([src/server/git.ts](file:///Users/sibtainahmedqureshi/codelab/src/server/git.ts)):**
+  - **Remote Origin Management:** `setRemoteOrigin`, `removeRemoteOrigin`, and `getRemoteStatus` providing real-time disk status (`hasRemote`, `remoteUrl`, `remoteRepo`, `ahead`, `behind`, `currentBranch`, `upstreamBranch`, `remoteBranches`).
+  - **Ahead / Behind Tracking:** Dynamically calculated via `git rev-list --left-right --count HEAD...origin/<branch>`.
+  - **Remote Synchronization:** Safe `fetchFromRemote`, `pullFromRemote` (with fast-forward check, conflict detection, and automatic database disk sync), and `pushToRemote` (with upstream branch tracking `-u origin <branch>` and non-fast-forward detection).
+  - **Import & Clone:** `cloneGitHubRepository` clones repositories with `--depth 50`, configures local identity, and synchronizes files directly into the CodeLab PostgreSQL database.
+  - **Merge Conflict Engine:** Detects active merges via `.git/MERGE_HEAD`, parses conflict count and marker snippets (`<<<<<<< HEAD`), supports one-click resolution (`ours` / current, `theirs` / incoming, and `manual` content), automatically stages resolved files, commits upon 0 remaining conflicts, and provides `abortMerge` (`git merge --abort`).
+- **Data Access Layer & Server Actions ([src/server/actions/github.ts](file:///Users/sibtainahmedqureshi/codelab/src/server/actions/github.ts), [src/server/actions/git.ts](file:///Users/sibtainahmedqureshi/codelab/src/server/actions/git.ts)):**
+  - DAL role verification: Viewers are restricted to read-only status checks; mutation actions (connect, import, set origin, pull, push, resolve conflict, abort) require `OWNER` or `EDITOR` permissions.
+- **UI Components & Workspace Integration:**
+  - **Dashboard Import Dialog ([src/components/dashboard/github-dialogs.tsx](file:///Users/sibtainahmedqureshi/codelab/src/components/dashboard/github-dialogs.tsx)):** Accessible via dashboard "Import" button; displays connected account chip, repository search with language & privacy badges, and one-click clone into a new workspace.
+  - **Reusable Connect GitHub Modal:** For fast connection of GitHub account token anywhere in the IDE.
+  - **Source Control Remote Bar ([src/components/workspace/source-control-panel.tsx](file:///Users/sibtainahmedqureshi/codelab/src/components/workspace/source-control-panel.tsx)):** Displays linked GitHub repository with external link, ahead/behind indicators (`↑N ↓M`), Sync (Pull then Push), Fetch, Pull, and Push action buttons.
+  - **Merge Conflict Resolution UI:** Prominent banner with conflicting file list, conflict count badges, "Accept Current", "Accept Incoming", and "Abort Merge" controls.
+  - **Remote Branches in Switcher:** View remote branches (`origin/main`, `origin/feature`) alongside local branches.
+- **Automated Test Coverage ([tests/github.test.ts](file:///Users/sibtainahmedqureshi/codelab/tests/github.test.ts)):**
+  - **18/18 tests passing** across 5 test suites:
+    1. GitHub remote URL parsing (HTTPS, SSH, dot-named repos, trailing slashes, invalid URL rejection).
+    2. Credential security & output sanitization (in-memory auth headers, token redaction, Basic auth header masking).
+    3. Remote origin management (uninitialized status, set-url, update-url, remove remote).
+    4. Local upstream tracking & remote sync (bare upstream repo, push, ahead/behind calculations, fetch).
+    5. Merge conflict detection, resolution (`theirs`, `ours`, `manual`), and merge aborting.
+
 ---
 
 ## Automated Verification Status (All Passing)
-- **Terminal Suite:** `npm run test:terminal` — **9/9 tests passing** (container isolation, multi-terminal tabs, interactive bash execution, PTY signals, filesystem sync, and security tokens).
+- **GitHub Remote Suite:** `npm run test:github` — **18/18 tests passing** (5 suites).
 - **Git Suite:** `npm run test:git` — **25/25 tests passing** (8 suites).
+- **Terminal Suite:** `npm run test:terminal` — **9/9 tests passing** (container isolation, multi-terminal tabs, interactive bash execution, PTY signals, filesystem sync, and security tokens).
 - **Search Suite:** `npm run test:search` — **32/32 tests passing** (7 suites).
 - **Tabs Suite:** `npm run test:tabs` — **27/27 tests passing** (6 suites).
 - **Files Suite:** `npm run test:files` — **13/13 tests passing** (2 suites).

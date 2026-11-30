@@ -30,6 +30,7 @@ import {
   ShortcutsDialog,
   type CreateProjectHandler,
 } from "./dialogs";
+import { GitHubIcon, ImportGitHubDialog } from "./github-dialogs";
 import { ProfileMenu } from "./profile-menu";
 import { ProjectCard, ProjectRow } from "./project-card";
 import { Sidebar, viewLabels, type DashboardView as View } from "./sidebar";
@@ -66,6 +67,7 @@ export function DashboardView({
   const [language, setLanguage] = useState<Language | "all">("all");
   const [layout, setLayout] = useState<"grid" | "list">("list");
   const [createOpen, setCreateOpen] = useState(false);
+  const [importGitHubOpen, setImportGitHubOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -224,6 +226,11 @@ export function DashboardView({
               </span>
             </div>
             <div className="flex items-center gap-2 sm:ml-auto">
+              <span className="hidden md:block">
+                <Button variant="secondary" size="sm" onClick={() => setImportGitHubOpen(true)}>
+                  <GitHubIcon className="h-3.5 w-3.5 text-fg-subtle" /> Import
+                </Button>
+              </span>
               <span className="hidden md:block">
                 <Button variant="secondary" size="sm" onClick={() => setJoinOpen(true)}>
                   <Link2 className="h-3.5 w-3.5 text-fg-subtle" /> Join workspace
@@ -445,6 +452,7 @@ export function DashboardView({
         existingNames={projects.map((p) => p.name)}
       />
       <JoinWorkspaceDialog open={joinOpen} onClose={() => setJoinOpen(false)} />
+      <ImportGitHubDialog open={importGitHubOpen} onClose={() => setImportGitHubOpen(false)} />
       <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
