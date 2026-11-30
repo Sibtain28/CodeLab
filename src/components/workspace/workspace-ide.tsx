@@ -58,6 +58,7 @@ import { QuickOpenDialog } from "./quick-open-dialog";
 import { SearchPanel } from "./search-panel";
 import { SourceControlPanel } from "./source-control-panel";
 import DiffViewer from "./diff-viewer";
+import { LivePreview } from "./live-preview";
 import { getFileDiffAction, stageFilesAction, unstageFilesAction } from "@/server/actions/git";
 import { InviteDialog, type PendingInvite } from "./invite-dialog";
 import { ResizeHandle } from "./resize-handle";
@@ -207,6 +208,7 @@ export function WorkspaceIDE({
   const [mobileCollab, setMobileCollab] = useState(false);
   const [bottomOpen, setBottomOpen] = useState(true);
   const [bottomTab, setBottomTab] = useState<BottomTab>("terminal");
+  const [editorPreviewOpen, setEditorPreviewOpen] = useState(false);
   const [explorerWidth, setExplorerWidth] = useState(248);
   const [collabWidth, setCollabWidth] = useState(300);
   const [bottomHeight, setBottomHeight] = useState(220);
@@ -1105,6 +1107,15 @@ export function WorkspaceIDE({
     }
   }
 
+  function toggleLivePreview() {
+    if (bottomOpen && bottomTab === "preview") {
+      setBottomOpen(false);
+    } else {
+      setBottomOpen(true);
+      setBottomTab("preview");
+    }
+  }
+
   function nextId() {
     lineId.current += 1;
     return lineId.current;
@@ -1653,6 +1664,13 @@ export function WorkspaceIDE({
       return;
     }
 
+    // Cmd/Ctrl + Shift + V live preview
+    if ((key === "v" || e.code === "KeyV") && e.shiftKey) {
+      e.preventDefault();
+      toggleLivePreview();
+      return;
+    }
+
     // Cmd/Ctrl+W close tab (where allowed by browser)
     if (key === "w" && !e.shiftKey) {
       e.preventDefault();
@@ -1846,11 +1864,13 @@ export function WorkspaceIDE({
         gitOpen={explorerVisible && sidebarView === "git"}
         bottomOpen={bottomOpen}
         collabOpen={collabVisible}
+        previewOpen={bottomOpen && bottomTab === "preview"}
         onToggleExplorer={toggleExplorer}
         onToggleSearch={toggleSearch}
         onToggleGit={toggleGit}
         onToggleBottom={() => setBottomOpen((v) => !v)}
         onToggleCollab={toggleCollab}
+        onTogglePreview={toggleLivePreview}
         onInvite={() => setInviteOpen(true)}
         onCopyLink={copyLink}
         visibility={visibility}
@@ -1901,7 +1921,12 @@ export function WorkspaceIDE({
               active={active}
               dirty={dirty}
               localDirty={computedLocalDirty}
-              onSelect={selectTab}
+              previewActive={editorPreviewOpen}
+              onTogglePreview={() => setEditorPreviewOpen((prev) => !prev)}
+              onSelect={(p) => {
+                setEditorPreviewOpen(false);
+                selectTab(p);
+              }}
               onClose={requestCloseTab}
               onCloseOther={requestCloseOtherTabs}
               onCloseRight={requestCloseTabsToRight}
@@ -1962,6 +1987,14 @@ export function WorkspaceIDE({
                     }
                   }
                 }}
+              />
+            </div>
+          ) : editorPreviewOpen ? (
+            <div className="flex-1 min-h-0 flex flex-col">
+              <LivePreview
+                projectId={persistence?.projectId}
+                canWrite={canWrite}
+                onClose={() => setEditorPreviewOpen(false)}
               />
             </div>
           ) : active && files[active] !== undefined ? (

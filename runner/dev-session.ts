@@ -45,8 +45,11 @@ export function getProjectDevRepoDir(projectId: string): string {
   if (!safe) {
     throw new Error("Invalid project ID.");
   }
-  const targetDir = resolve(GIT_BASE_DIR, safe);
-  if (!targetDir.startsWith(resolve(GIT_BASE_DIR))) {
+  const baseDir = process.env.GIT_REPOS_DIR
+    ? resolve(process.env.GIT_REPOS_DIR)
+    : GIT_BASE_DIR;
+  const targetDir = resolve(baseDir, safe);
+  if (!targetDir.startsWith(resolve(baseDir))) {
     throw new Error("Invalid project repository path traversal.");
   }
   mkdirSync(targetDir, { recursive: true });

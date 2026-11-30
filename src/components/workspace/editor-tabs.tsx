@@ -1,6 +1,6 @@
 "use client";
 
-import { X } from "lucide-react";
+import { Globe, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
 import { FileIcon } from "./file-icon";
@@ -10,6 +10,8 @@ export interface EditorTabsProps {
   active: string | null;
   dirty: Set<string>;
   localDirty?: Set<string>;
+  previewActive?: boolean;
+  onTogglePreview?: () => void;
   onSelect: (path: string) => void;
   onClose: (path: string) => void;
   onCloseOther?: (path: string) => void;
@@ -28,6 +30,8 @@ export function EditorTabs({
   active,
   dirty,
   localDirty,
+  previewActive,
+  onTogglePreview,
   onSelect,
   onClose,
   onCloseOther,
@@ -154,6 +158,26 @@ export function EditorTabs({
         );
       })}
       <div className="flex-1" />
+
+      {onTogglePreview && (
+        <button
+          type="button"
+          role="tab"
+          aria-selected={previewActive}
+          onClick={onTogglePreview}
+          className={cn(
+            "group relative flex shrink-0 items-center border-l border-line px-3 text-[12px] transition-colors select-none gap-1.5 focus-visible:outline-offset-[-2px]",
+            previewActive
+              ? "-mb-px bg-panel text-fg font-medium"
+              : "text-fg-subtle hover:bg-panel/60 hover:text-fg-muted",
+          )}
+          title="Toggle Live Website Preview (⌘⇧V)"
+        >
+          {previewActive && <span className="absolute inset-x-0 top-0 h-[2px] bg-accent" />}
+          <Globe className="h-3.5 w-3.5 text-accent" />
+          <span>Preview</span>
+        </button>
+      )}
 
       {/* Tab Context Menu */}
       {contextMenu && (

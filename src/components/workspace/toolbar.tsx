@@ -46,11 +46,13 @@ export function Toolbar({
   gitOpen,
   bottomOpen,
   collabOpen,
+  previewOpen,
   onToggleExplorer,
   onToggleSearch,
   onToggleGit,
   onToggleBottom,
   onToggleCollab,
+  onTogglePreview,
   onInvite,
   onCopyLink,
   visibility,
@@ -70,11 +72,13 @@ export function Toolbar({
   gitOpen?: boolean;
   bottomOpen: boolean;
   collabOpen: boolean;
+  previewOpen?: boolean;
   onToggleExplorer: () => void;
   onToggleSearch?: () => void;
   onToggleGit?: () => void;
   onToggleBottom: () => void;
   onToggleCollab: () => void;
+  onTogglePreview?: () => void;
   onInvite: () => void;
   onCopyLink: () => void;
   visibility: Visibility;
@@ -148,6 +152,11 @@ export function Toolbar({
           <IconButton label="Panel  ⌘J" size="sm" active={bottomOpen} aria-pressed={bottomOpen} onClick={onToggleBottom}>
             <PanelBottom className="h-[15px] w-[15px]" />
           </IconButton>
+          {onTogglePreview && (
+            <IconButton label="Live Preview" size="sm" active={previewOpen} aria-pressed={previewOpen} onClick={onTogglePreview}>
+              <Globe className="h-[15px] w-[15px]" />
+            </IconButton>
+          )}
           <IconButton label="Collaboration  ⌘⇧K" size="sm" active={collabOpen} aria-pressed={collabOpen} onClick={onToggleCollab}>
             <PanelRight className="h-[15px] w-[15px]" />
           </IconButton>
@@ -164,6 +173,11 @@ export function Toolbar({
         {onToggleGit && (
           <IconButton label="Source Control" className="sm:hidden" active={gitOpen} onClick={onToggleGit}>
             <GitBranch className="h-4 w-4" />
+          </IconButton>
+        )}
+        {onTogglePreview && (
+          <IconButton label="Live Preview" className="sm:hidden" active={previewOpen} onClick={onTogglePreview}>
+            <Globe className="h-4 w-4" />
           </IconButton>
         )}
         <IconButton label="People & call" className="sm:hidden" active={collabOpen} onClick={onToggleCollab}>

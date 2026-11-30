@@ -17,6 +17,13 @@ import {
   attachDevTerminalSocket,
   getDevSession,
 } from "./dev-session";
+import {
+  startDevServer,
+  stopDevServer,
+  restartDevServer,
+  checkAndSyncDevServerStatus,
+} from "./dev-server";
+import { proxyPreviewRequest } from "./preview-proxy";
 import { verifyTerminalToken } from "./token";
 import type { RunRequest, StopRequest, HealthResponse } from "./types";
 
@@ -287,6 +294,109 @@ export function createRunnerServer() {
       } catch (err) {
         return sendJson(res, 500, { ok: false, error: (err as Error).message });
       }
+    }
+
+    // Development Server Lifecycle Endpoints
+    if (req.method === "POST" && url.pathname === "/dev/server/start") {
+      if (!verifyRunnerAuth(req)) {
+        return sendJson(res, 401, { ok: false, error: "Unauthorized runner request." });
+      }
+      try {
+        const body = await readBody<{ projectId: string; command?: string; port?: number }>(req);
+        if (!body.projectId) {
+          return sendJson(res, 400, { ok: false, error: "Missing projectId." });
+        }
+        const serverInfo = await startDevServer(body.projectId, {
+          command: body.command,
+          port: body.port,
+        });
+        return sendJson(res, 200, { ok: true, server: serverInfo });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/dev/server/stop") {
+      if (!verifyRunnerAuth(req)) {
+        return sendJson(res, 401, { ok: false, error: "Unauthorized runner request." });
+      }
+      try {
+        const body = await readBody<{ projectId: string }>(req);
+        if (!body.projectId) {
+          return sendJson(res, 400, { ok: false, error: "Missing projectId." });
+        }
+        const serverInfo = await stopDevServer(body.projectId);
+        return sendJson(res, 200, { ok: true, server: serverInfo });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/dev/server/restart") {
+      if (!verifyRunnerAuth(req)) {
+        return sendJson(res, 401, { ok: false, error: "Unauthorized runner request." });
+      }
+      try {
+        const body = await readBody<{ projectId: string; command?: string; port?: number }>(req);
+        if (!body.projectId) {
+          return sendJson(res, 400, { ok: false, error: "Missing projectId." });
+        }
+        const serverInfo = await restartDevServer(body.projectId, {
+          command: body.command,
+          port: body.port,
+        });
+        return sendJson(res, 200, { ok: true, server: serverInfo });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+    }
+
+    if (req.method === "GET" && url.pathname === "/dev/server/status") {
+      if (!verifyRunnerAuth(req)) {
+        return sendJson(res, 401, { ok: false, error: "Unauthorized runner request." });
+      }
+      const projectId = url.searchParams.get("projectId");
+      if (!projectId) {
+        return sendJson(res, 400, { ok: false, error: "Missing projectId." });
+      }
+      const serverInfo = await checkAndSyncDevServerStatus(projectId);
+      return sendJson(res, 200, { ok: true, server: serverInfo });
+    }
+
+    // Live Website Preview Reverse Proxy
+    if (url.pathname.startsWith("/preview/")) {
+      if (!verifyRunnerAuth(req)) {
+        return sendJson(res, 401, { ok: false, error: "Unauthorized runner request." });
+      }
+      // Pattern: /preview/:projectId/:port/subpath
+      const pathWithoutPrefix = url.pathname.slice("/preview/".length);
+      const firstSlash = pathWithoutPrefix.indexOf("/");
+      const secondSlash = firstSlash !== -1 ? pathWithoutPrefix.indexOf("/", firstSlash + 1) : -1;
+
+      let projectId = "";
+      let port = 3000;
+      let subpath = "/";
+
+      if (firstSlash === -1) {
+        projectId = pathWithoutPrefix;
+      } else if (secondSlash === -1) {
+        projectId = pathWithoutPrefix.slice(0, firstSlash);
+        port = parseInt(pathWithoutPrefix.slice(firstSlash + 1), 10) || 3000;
+      } else {
+        projectId = pathWithoutPrefix.slice(0, firstSlash);
+        port = parseInt(pathWithoutPrefix.slice(firstSlash + 1, secondSlash), 10) || 3000;
+        subpath = pathWithoutPrefix.slice(secondSlash) + (url.search || "");
+      }
+
+      const urlPrefix = `/api/preview/${projectId}/${port}`;
+
+      await proxyPreviewRequest(req, res, {
+        projectId,
+        port,
+        subpath,
+        urlPrefix,
+      });
+      return;
     }
 
     return sendJson(res, 404, { ok: false, error: "Not found." });

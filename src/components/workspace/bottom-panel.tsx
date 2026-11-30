@@ -4,6 +4,7 @@ import {
   ChevronDown,
   CircleX,
   Eraser,
+  Globe,
   LoaderCircle,
   Plus,
   RotateCw,
@@ -27,9 +28,10 @@ import {
 } from "@/server/actions/terminal";
 
 import { DevTerminalView, type DevTerminalViewHandle } from "./dev-terminal-view";
+import { LivePreview } from "./live-preview";
 import { XTermView, type XTermHandle } from "./xterm-view";
 
-export type BottomTab = "terminal" | "output" | "problems";
+export type BottomTab = "terminal" | "preview" | "output" | "problems";
 export type { XTermHandle };
 
 export interface ExecutionInfo {
@@ -123,6 +125,11 @@ export function BottomPanel({
           )}
         </span>
       ) : null,
+    },
+    {
+      id: "preview",
+      label: "Preview",
+      badge: <Globe className="h-3 w-3 text-fg-subtle" />,
     },
     {
       id: "output",
@@ -302,7 +309,7 @@ export function BottomPanel({
           ))}
         </div>
         <div className="flex items-center gap-1">
-          {tab !== "problems" && (
+          {tab !== "problems" && tab !== "preview" && (
             <IconButton
               label={tab === "terminal" ? "Clear terminal" : "Clear output"}
               size="sm"
@@ -456,6 +463,12 @@ export function BottomPanel({
           )}
         </div>
 
+        {tab === "preview" && (
+          <LivePreview
+            projectId={projectId}
+            canWrite={!executionInfo?.isObserver}
+          />
+        )}
         {tab === "output" && <Output lines={output} running={running} />}
         {tab === "problems" && (
           <Problems problems={problems} onOpen={onOpenProblem} getFix={getFix} />

@@ -82,3 +82,16 @@ export type DevTerminalServerMessage =
   | { type: "stderr"; data: string }
   | { type: "exit"; exitCode: number }
   | { type: "error"; error: string };
+
+export type DevServerStatus = "stopped" | "starting" | "running" | "error";
+
+export interface DevServerInfo {
+  projectId: string;
+  status: DevServerStatus;
+  port: number;
+  command: string;
+  detectedPorts: number[];
+  startedAt?: number;
+  error?: string;
+  logs: string[];
+}

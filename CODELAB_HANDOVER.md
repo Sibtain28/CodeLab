@@ -22,39 +22,48 @@ CodeLab is a collaborative browser-based IDE enabling real-time code editing, pr
 ```
 codelab/
 ├── src/
-│   ├── app/                      # App router routes ((auth), dashboard, workspace/[id], docs, api/run)
+│   ├── app/                      # App router routes ((auth), dashboard, workspace/[id], docs, api/run, api/preview)
 │   ├── calls/                    # LiveKit token generation and room access policies
 │   ├── collab/                   # Server-side HMAC token signing for collab server
 │   ├── components/
 │   │   ├── auth/                 # Auth pages & setup screen
 │   │   ├── dashboard/            # Project cards, dialogs, sidebar
-│   │   ├── workspace/            # Workspace IDE, Monaco editor, tabs, bottom panel
+│   │   ├── workspace/            # Workspace IDE, Monaco editor, tabs, bottom panel, live preview, diff viewer
 │   │   │   └── call/             # LiveKit audio/video calling tray
 │   │   └── ui/                   # Shared UI primitives (buttons, modals, toasts)
 │   ├── lib/
 │   │   ├── collab/               # Monaco Yjs binding, awareness, cursor sync, hashing
 │   │   └── monaco/               # Monaco setup, themes, worker configs
 │   └── server/
-│       ├── actions/              # Server Actions (auth, files, projects, invites, calls, members)
+│       ├── actions/              # Server Actions (auth, files, projects, invites, calls, members, git, github, preview)
 │       ├── auth.ts               # Better Auth instance
 │       ├── dal.ts                # Data Access Layer (session & project authorization)
 │       ├── db.ts                 # Prisma singleton
 │       ├── file-save.ts          # Optimistic concurrency file save logic
+│       ├── git.ts                # Git operations and two-way filesystem sync engine
+│       ├── github.ts             # GitHub OAuth & PAT management engine
 │       ├── members.ts            # Project member database transactions & invariants
 │       └── rate-limit.ts         # In-memory sliding window rate limiter
 ├── collab/                       # Standalone Hocuspocus WebSocket server (port 1234)
 │   ├── index.ts                  # Server entry point
 │   └── server.ts                 # Real-time Yjs document sync, Postgres persistence, reconciliation
-├── runner/                       # Standalone Docker execution service (port 4000)
+├── runner/                       # Standalone Docker execution & dev server service (port 4000)
 │   ├── index.ts                  # Service entrypoint
-│   ├── server.ts                 # Pure Node.js HTTP + SSE streaming server
+│   ├── server.ts                 # Pure Node.js HTTP + SSE + WebSocket + Reverse Proxy server
 │   ├── docker.ts                 # Docker container spawn, lifecycle, sandboxing, and process termination
-│   └── types.ts                  # RunRequest, ExecutionEvent, HealthResponse types
+│   ├── dev-session.ts            # Persistent Docker container session & interactive bash manager
+│   ├── dev-server.ts             # Background dev server lifecycle & framework auto-detection
+│   ├── preview-proxy.ts          # Reverse proxy with HTML <base> injection & asset scoping
+│   ├── pty-bridge.py             # POSIX pseudo-terminal bridge using Python pty
+│   └── types.ts                  # Execution, terminal, and dev server type definitions
+├── docker/
+│   ├── Dockerfile                # Execution sandbox image
+│   └── dev-env.Dockerfile        # Persistent development environment image
 ├── prisma/
 │   ├── schema.prisma             # Data models (Better Auth + CodeLab)
 │   └── migrations/               # Version-controlled SQL migrations
 ├── scripts/                      # Helper scripts (dev-all.mjs, add-member.ts)
-└── tests/                        # Automated test suites (collab, calls, members, execution)
+└── tests/                        # Automated test suites (collab, calls, members, execution, git, github, terminal, tabs, search, preview)
 ```
 
 ---
@@ -502,9 +511,55 @@ codelab/
     4. Local upstream tracking & remote sync (bare upstream repo, push, ahead/behind calculations, fetch).
     5. Merge conflict detection, resolution (`theirs`, `ours`, `manual`), and merge aborting.
 
+### Phase 8.7 — Live Website Preview & Dev Server Environment (Completed & Fully Verified)
+- **Framework Auto-Detection & Dev Server Engine ([runner/dev-server.ts](file:///Users/sibtainahmedqureshi/codelab/runner/dev-server.ts)):**
+  - Project framework detector (`detectProjectDevCommand`):
+    - Inspects `package.json` scripts: prioritizes Next.js (`npm run dev`, default port 3000), Vite (`npm run dev -- --host 0.0.0.0`, default port 5173), general dev scripts (`npm run dev`), or start scripts (`npm start`).
+    - Inspects Python web frameworks (`app.py`, `main.py`, `server.py`, `wsgi.py`): defaults to `python3 app.py` on port 5000 with host binding.
+    - Inspects static web files (`index.html`): starts built-in Python static web server `python3 -m http.server 3000 --bind 0.0.0.0`.
+  - Process lifecycle management inside container:
+    - Runs development servers as non-root user `developer` inside the persistent container (`codelab-dev-${projectId}`).
+    - Configures environment variables: `PORT`, `HOST=0.0.0.0`, `BROWSER=none`.
+    - Captures stdout and stderr in a circular in-memory buffer (300 lines) with timestamped logs.
+    - Real-time port discovery: parses dynamic output (e.g. `Local: http://localhost:5173/`) and queries active listening ports via Python socket probe inside the container.
+    - Clean shutdown & restart: sends `SIGTERM` followed by `SIGKILL` to process trees and cleans up listening sockets.
+    - Interactive shell synchronization: automatically detects web servers started directly by users in interactive bash terminal sessions.
+- **Secure Reverse Proxy & HTML Transformer ([runner/preview-proxy.ts](file:///Users/sibtainahmedqureshi/codelab/runner/preview-proxy.ts)):**
+  - **Dynamic Container Resolution:** Queries Docker container IP address with TTL caching to route requests directly to container listening ports without publishing containers to host `0.0.0.0`.
+  - **HTML Transformation & Scoping:**
+    - Injects `<base href="/api/preview/<projectId>/<port>/">` into the `<head>` of HTML responses to resolve relative script, stylesheet, and media assets.
+    - Injects client-side navigation script intercepting link clicks, `window.location`, and `fetch`/`XMLHttpRequest` to keep navigation safely scoped inside the preview subpath and notify the parent IDE frame via `postMessage`.
+  - **Header Sanitization:**
+    - Disables upstream response compression (`accept-encoding: identity`) to allow reliable HTML body rewriting.
+    - Strips iframe-blocking headers (`X-Frame-Options`, `Content-Security-Policy: frame-ancestors`) from container responses so the web app can render securely inside the IDE preview iframe.
+    - Forwards cookies, query parameters, request bodies, and custom headers.
+- **Data Access Layer & Authenticated Proxy Handler ([src/app/api/preview/[projectId]/[[...path]]/route.ts](file:///Users/sibtainahmedqureshi/codelab/src/app/api/preview/[projectId]/[[...path]]/route.ts)):**
+  - Enforces project membership verification via Better Auth session and `requireProjectAccess` (DAL). Non-members and unauthorized requests are blocked before reaching the runner.
+  - Viewers, Editors, and Owners have permission to preview running applications.
+  - Safe URL proxying: forwards requests to runner endpoint `http://127.0.0.1:4000/preview/:projectId/:port/...` protected by `X-Runner-Secret`.
+  - User-friendly error pages: renders styled error banners when dev servers are unreachable, connection is refused, or ports are closed.
+- **Server Actions for Dev Server Control ([src/server/actions/preview.ts](file:///Users/sibtainahmedqureshi/codelab/src/server/actions/preview.ts)):**
+  - `startDevServerAction`: flushes database files to disk, provisions container, and starts dev server (requires `write: true`).
+  - `stopDevServerAction`: stops running dev server (requires `write: true`).
+  - `restartDevServerAction`: restarts dev server with updated command or port (requires `write: true`).
+  - `getDevServerStatusAction`: queries current server status, open port, and log buffer (read-only for all project members).
+- **Workspace IDE Live Preview UI ([src/components/workspace/live-preview.tsx](file:///Users/sibtainahmedqureshi/codelab/src/components/workspace/live-preview.tsx)):**
+  - **Toolbar Navigation:** Start/Stop/Restart buttons, real-time status badge (green pulse for running, spinner for starting, red for error, gray for stopped), address bar with direct URL path editing, reload button, port switcher, and open in new external tab button.
+  - **Responsive Viewport Controls:** Switch between Responsive (100%), Desktop (1280px), Tablet (768px), and Mobile (375px) presets with centered framing.
+  - **Live Server Logs Drawer:** Collapsible server output drawer with autoscroll and clear button for instant debugging of build errors, stack traces, and HTTP logs.
+  - **Iframe Sandboxing & Auto-Refresh:** Automatically refreshes preview iframe when the development server transitions to `running`.
+  - **Dual Placement:** Available in the Bottom Panel tab tray and as an Editor tab or via toolbar button / `Cmd+Shift+V` / `Ctrl+Shift+V` shortcut.
+- **Automated Test Coverage ([tests/preview.test.ts](file:///Users/sibtainahmedqureshi/codelab/tests/preview.test.ts)):**
+  - **12/12 tests passing** across 4 test suites:
+    1. Framework and start command detection (Vite, Next.js, static HTML, Python, fallback).
+    2. Dev server state transitions and status reporting.
+    3. HTML transformation, `<base href>` injection, and client-side message script injection.
+    4. HTTP runner endpoints (start, status, stop), secret token authentication, and project ID path sanitization.
+
 ---
 
 ## Automated Verification Status (All Passing)
+- **Live Preview Suite:** `npm run test:preview` — **12/12 tests passing** (4 suites: framework auto-detection, server lifecycle, base href injection, target resolution, HTTP runner auth, and safe project ID sanitization).
 - **GitHub Remote Suite:** `npm run test:github` — **18/18 tests passing** (5 suites).
 - **Git Suite:** `npm run test:git` — **25/25 tests passing** (8 suites).
 - **Terminal Suite:** `npm run test:terminal` — **9/9 tests passing** (container isolation, multi-terminal tabs, interactive bash execution, PTY signals, filesystem sync, and security tokens).
