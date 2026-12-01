@@ -34,6 +34,7 @@ function accessMessage(error: unknown): string {
 export async function getGitHubStatusAction(): Promise<{
   ok: boolean;
   status?: GitHubConnectionStatus;
+  oauthConfigured?: boolean;
   error?: string;
 }> {
   try {
@@ -41,7 +42,10 @@ export async function getGitHubStatusAction(): Promise<{
     if (!user) throw new AccessError("unauthenticated");
 
     const status = await getGitHubConnectionStatus(user.id);
-    return { ok: true, status };
+    const oauthConfigured = Boolean(
+      process.env.GITHUB_CLIENT_ID?.trim() && process.env.GITHUB_CLIENT_SECRET?.trim(),
+    );
+    return { ok: true, status, oauthConfigured };
   } catch (err) {
     return { ok: false, error: accessMessage(err) };
   }
@@ -226,6 +230,20 @@ export async function importGitHubRepositoryAction(input: unknown): Promise<{
     if (!cloneRes.ok) {
       // Clean up project on clone failure
       await db.project.delete({ where: { id: project.id } }).catch(() => {});
+      const rawError = cloneRes.error || "";
+      if (
+        rawError.includes("could not read Username") ||
+        rawError.includes("Authentication failed") ||
+        rawError.includes("Repository not found") ||
+        rawError.includes("403") ||
+        rawError.includes("401")
+      ) {
+        return {
+          ok: false,
+          error:
+            "Could not access repository. If this repository is private, please connect your GitHub account with 'repo' scope. If it is public, verify the URL is correct.",
+        };
+      }
       return { ok: false, error: cloneRes.error || "Failed to clone GitHub repository." };
     }
 

@@ -5,8 +5,8 @@ import type { DevServerInfo } from "../../../runner/types";
 import { SetupRequiredError } from "../config";
 import { AccessError, requireProjectAccess } from "../dal";
 import { syncDatabaseToDisk } from "../git";
+import { ensureRunnerAvailable, RUNNER_URL } from "../runner-supervisor";
 
-const RUNNER_URL = process.env.RUNNER_URL || "http://127.0.0.1:4000";
 const RUNNER_SECRET =
   process.env.RUNNER_SECRET || process.env.BETTER_AUTH_SECRET || "codelab-runner-dev-secret";
 
@@ -46,6 +46,11 @@ export async function startDevServerAction(
       await syncDatabaseToDisk(projectId);
     } catch {
       // Non-fatal if DB sync encounters issue
+    }
+
+    const runnerReady = await ensureRunnerAvailable();
+    if (!runnerReady.ok) {
+      return { ok: false, error: runnerReady.error || "Development runner is unreachable." };
     }
 
     const runnerRes = await fetch(`${RUNNER_URL}/dev/server/start`, {
@@ -89,6 +94,11 @@ export async function stopDevServerAction(projectIdInput: unknown): Promise<{
 
   try {
     const { projectId } = await requireProjectAccess(parsedPid.data, { write: true });
+
+    const runnerReady = await ensureRunnerAvailable();
+    if (!runnerReady.ok) {
+      return { ok: false, error: runnerReady.error || "Development runner is unreachable." };
+    }
 
     const runnerRes = await fetch(`${RUNNER_URL}/dev/server/stop`, {
       method: "POST",
@@ -137,6 +147,11 @@ export async function restartDevServerAction(
       // Non-fatal
     }
 
+    const runnerReady = await ensureRunnerAvailable();
+    if (!runnerReady.ok) {
+      return { ok: false, error: runnerReady.error || "Development runner is unreachable." };
+    }
+
     const runnerRes = await fetch(`${RUNNER_URL}/dev/server/restart`, {
       method: "POST",
       headers: {
@@ -178,6 +193,11 @@ export async function getDevServerStatusAction(projectIdInput: unknown): Promise
 
   try {
     const { projectId } = await requireProjectAccess(parsedPid.data);
+
+    const runnerReady = await ensureRunnerAvailable();
+    if (!runnerReady.ok) {
+      return { ok: false, error: runnerReady.error || "Development runner is unreachable." };
+    }
 
     const runnerRes = await fetch(`${RUNNER_URL}/dev/server/status?projectId=${projectId}`, {
       method: "GET",

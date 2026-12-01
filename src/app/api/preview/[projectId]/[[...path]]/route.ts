@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { requireProjectAccess } from "@/server/dal";
+import { ensureRunnerAvailable, RUNNER_URL } from "@/server/runner-supervisor";
 
-const RUNNER_URL = process.env.RUNNER_URL || "http://127.0.0.1:4000";
 const RUNNER_SECRET =
   process.env.RUNNER_SECRET || process.env.BETTER_AUTH_SECRET || "codelab-runner-dev-secret";
 
@@ -75,6 +75,26 @@ async function handlePreview(request: NextRequest, context: RouteContext) {
   const subpath = "/" + remainingSegments.join("/") + url.search;
 
   // 3. Forward request to Runner Server preview proxy
+  const runnerReady = await ensureRunnerAvailable();
+  if (!runnerReady.ok) {
+    return new NextResponse(
+      `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Runner Unavailable</title></head>
+<body style="font-family:system-ui,sans-serif;background:#0c0d0e;color:#f4f5f6;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
+  <div style="text-align:center;max-width:440px;padding:2rem;border:1px solid #27272a;border-radius:8px;background:#141416;">
+    <h2 style="font-size:1.15rem;margin-bottom:0.5rem;color:#ef4444;">Runner Service Unreachable</h2>
+    <p style="font-size:0.85rem;color:#a1a1aa;line-height:1.5;">${runnerReady.error || "CodeLab development runner is not responding."}</p>
+  </div>
+</body>
+</html>`,
+      {
+        status: 503,
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      },
+    );
+  }
+
   const runnerTargetUrl = `${RUNNER_URL}/preview/${projectId}/${port}${subpath}`;
 
   try {

@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
+import { createConnection } from "node:net";
 import { promisify } from "node:util";
 import { getProjectDevContainerName, sanitizeProjectId } from "./dev-session";
 
@@ -10,50 +11,72 @@ const containerIpCache = new Map<string, { ip: string; cachedAt: number }>();
 const CACHE_TTL_MS = 60_000;
 
 /**
+ * Tests whether a TCP target is reachable from the runner host within timeoutMs.
+ */
+function canConnectTcp(host: string, port: number, timeoutMs = 400): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host, port });
+    const done = (ok: boolean) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+    socket.once("timeout", () => done(false));
+  });
+}
+
+/**
  * Resolves the IP address or host/port target for a container.
  */
 export async function resolveContainerTarget(
   containerName: string,
   port: number,
-): Promise<{ host: string; port: number }> {
-  // 1. Check if Docker port mapped to localhost
+): Promise<{ host: string; port: number; viaExec?: boolean }> {
+  // 1. Check if Docker port mapped to host loopback (works on macOS, Windows, and Linux)
   try {
     const { stdout } = await execFileAsync("docker", ["port", containerName, `${port}/tcp`]);
     const lines = stdout.trim().split("\n");
     for (const line of lines) {
       const match = line.match(/(?:127\.0\.0\.1|0\.0\.0\.0):(\d+)/);
       if (match) {
-        return { host: "127.0.0.1", port: parseInt(match[1], 10) };
+        const mappedPort = parseInt(match[1], 10);
+        return { host: "127.0.0.1", port: mappedPort };
       }
     }
   } catch {
     // Port not mapped via docker port
   }
 
-  // 2. Check container IP from inspect
+  // 2. Check container IP from inspect (works on Linux hosts; test reachability on macOS/Windows)
+  let containerIp = containerIpCache.get(containerName)?.ip;
   const cached = containerIpCache.get(containerName);
-  if (cached && Date.now() - cached.cachedAt < CACHE_TTL_MS) {
-    return { host: cached.ip, port };
-  }
-
-  try {
-    const { stdout } = await execFileAsync("docker", [
-      "inspect",
-      "-f",
-      "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
-      containerName,
-    ]);
-    const ip = stdout.trim();
-    if (ip) {
-      containerIpCache.set(containerName, { ip, cachedAt: Date.now() });
-      return { host: ip, port };
+  if (!cached || Date.now() - cached.cachedAt >= CACHE_TTL_MS) {
+    try {
+      const { stdout } = await execFileAsync("docker", [
+        "inspect",
+        "-f",
+        "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+        containerName,
+      ]);
+      const ip = stdout.trim();
+      if (ip) {
+        containerIp = ip;
+        containerIpCache.set(containerName, { ip, cachedAt: Date.now() });
+      }
+    } catch {
+      // Docker inspect failed
     }
-  } catch {
-    // Docker inspect failed
   }
 
-  // Fallback to loopback
-  return { host: "127.0.0.1", port };
+  if (containerIp && (await canConnectTcp(containerIp, port, 300))) {
+    return { host: containerIp, port };
+  }
+
+  // 3. Port is not directly routable via docker port or bridge IP (e.g. custom port in macOS Docker VM).
+  // Use in-container exec HTTP forwarder to reach container's 127.0.0.1:port safely.
+  return { host: "127.0.0.1", port, viaExec: true };
 }
 
 /**
@@ -129,6 +152,96 @@ export async function proxyPreviewRequest(
 
   // Format destination path
   const targetPath = subpath.startsWith("/") ? subpath : `/${subpath}`;
+
+  // If the port isn't mapped via docker port (e.g. a custom arbitrary port on macOS/Windows),
+  // proxy the HTTP request via docker exec into the container's loopback interface (Node.js first, Python fallback).
+  if (target.viaExec) {
+    try {
+      const nodeProxyScript = `
+const http = require("http");
+const req = http.request({ host: "127.0.0.1", port: ${port}, path: process.argv[2], method: process.argv[1], headers: { host: "localhost:${port}", "accept-encoding": "identity" }, timeout: 8000 }, (res) => {
+  const chunks = [];
+  res.on("data", (c) => chunks.push(c));
+  res.on("end", () => {
+    const body = Buffer.concat(chunks);
+    const headers = {};
+    for (const [k, v] of Object.entries(res.headers)) {
+      if (!["transfer-encoding", "content-encoding", "x-frame-options", "content-security-policy"].includes(k.toLowerCase())) {
+        headers[k] = Array.isArray(v) ? v.join(", ") : String(v);
+      }
+    }
+    process.stdout.write(JSON.stringify({ status: res.statusCode || 200, headers }) + "\\n---BODY---\\n");
+    process.stdout.write(body);
+  });
+});
+req.on("error", (e) => { process.stderr.write(e.message); process.exit(1); });
+req.on("timeout", () => { req.destroy(); process.stderr.write("timeout"); process.exit(1); });
+req.end();
+`;
+      const pyScript = `
+import http.client, json, sys
+try:
+    conn = http.client.HTTPConnection("127.0.0.1", ${port}, timeout=8)
+    conn.request(sys.argv[1], sys.argv[2], headers={"Host": "localhost:${port}", "Accept-Encoding": "identity"})
+    resp = conn.getresponse()
+    body = resp.read()
+    headers = {k: v for k, v in resp.getheaders() if k.lower() not in ("transfer-encoding", "content-encoding", "x-frame-options", "content-security-policy")}
+    sys.stdout.buffer.write(json.dumps({"status": resp.status, "headers": headers}).encode() + b"\\n---BODY---\\n" + body)
+except Exception as e:
+    sys.stderr.write(str(e))
+    sys.exit(1)
+`;
+      const execCmd = `if command -v node >/dev/null 2>&1; then exec node -e "$1" "$2" "$3"; else exec python3 -c "$4" "$2" "$3"; fi`;
+      const { stdout } = await execFileAsync(
+        "docker",
+        [
+          "exec",
+          containerName,
+          "/bin/sh",
+          "-c",
+          execCmd,
+          "sh",
+          nodeProxyScript,
+          req.method || "GET",
+          targetPath,
+          pyScript,
+        ],
+        { encoding: "buffer", maxBuffer: 15 * 1024 * 1024 },
+      );
+      const marker = Buffer.from("\n---BODY---\n");
+      const splitIdx = stdout.indexOf(marker);
+      if (splitIdx !== -1) {
+        const meta = JSON.parse(stdout.subarray(0, splitIdx).toString("utf8")) as {
+          status: number;
+          headers: Record<string, string>;
+        };
+        let body = stdout.subarray(splitIdx + marker.length);
+        const contentType = Object.entries(meta.headers).find(
+          ([k]) => k.toLowerCase() === "content-type",
+        )?.[1];
+        if (contentType && contentType.includes("text/html")) {
+          const transformed = transformHtmlForPreview(body.toString("utf8"), urlPrefix);
+          body = Buffer.from(transformed, "utf8");
+        }
+        const outHeaders: Record<string, string> = { ...meta.headers };
+        outHeaders["content-length"] = body.length.toString();
+        res.writeHead(meta.status || 200, outHeaders);
+        res.end(body);
+        return;
+      }
+    } catch (err) {
+      if (!res.headersSent) {
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: false,
+            error: `Could not connect to development server on port ${port}. Is it running? (${(err as Error).message})`,
+          }),
+        );
+      }
+      return;
+    }
+  }
 
   // Forward incoming headers, modifying host and requesting uncompressed for HTML transformation
   const headers = { ...req.headers };

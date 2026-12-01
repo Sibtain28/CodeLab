@@ -98,22 +98,30 @@ export async function ensureProjectDevContainer(projectId: string): Promise<stri
     );
   }
 
-  // Check if container is running
+  // Check if container exists and is running (with loopback port bindings for Live Preview)
   try {
     const { stdout } = await execFileAsync("docker", [
       "inspect",
       "-f",
-      "{{.State.Running}}",
+      "{{.State.Running}} {{json .HostConfig.PortBindings}}",
       containerName,
     ]);
-    if (stdout.trim() === "true") {
+    const trimmed = stdout.trim();
+    const isRunning = trimmed.startsWith("true");
+    // Check if loopback port bindings exist (at least 3000/tcp mapped); recreate if legacy container lacks ports
+    const hasPortBindings = trimmed.includes("3000/tcp");
+    if (hasPortBindings) {
+      if (isRunning) {
+        projectContainers.set(projectId, { containerName });
+        return containerName;
+      }
+      // Container exists but stopped: start it
+      await execFileAsync("docker", ["start", containerName]);
       projectContainers.set(projectId, { containerName });
       return containerName;
     }
-    // Container exists but stopped: start it
-    await execFileAsync("docker", ["start", containerName]);
-    projectContainers.set(projectId, { containerName });
-    return containerName;
+    // Legacy container without preview port bindings: recreate cleanly (files are safely mounted in repoDir)
+    await execFileAsync("docker", ["rm", "-f", containerName]).catch(() => {});
   } catch {
     // Container does not exist, create it
   }
@@ -127,6 +135,11 @@ export async function ensureProjectDevContainer(projectId: string): Promise<stri
   } catch {
     // ignore
   }
+
+  // Bind common development server ports strictly to host loopback ephemeral ports
+  // so macOS/Windows Docker VMs can proxy traffic securely via `docker port` without exposing 0.0.0.0.
+  const previewPorts = [3000, 3001, 5173, 5174, 5000, 8000, 8080, 4200, 8888];
+  const portArgs = previewPorts.flatMap((p) => ["-p", `127.0.0.1::${p}`]);
 
   // Launch hardened persistent container with sleep / tail as PID 1
   const dockerArgs = [
@@ -144,6 +157,7 @@ export async function ensureProjectDevContainer(projectId: string): Promise<stri
     "1.5",
     "--pids-limit",
     "128",
+    ...portArgs,
     "--tmpfs",
     "/tmp:rw,noexec,nosuid,size=128m",
     "--tmpfs",

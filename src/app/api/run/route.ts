@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireProjectAccess } from "@/server/dal";
 import { rateLimit } from "@/server/rate-limit";
+import { ensureRunnerAvailable, RUNNER_URL } from "@/server/runner-supervisor";
 import { signTerminalToken } from "@/server/terminal-token";
 
 const runSchema = z.object({
@@ -14,7 +15,6 @@ const runSchema = z.object({
   interactive: z.boolean().optional(),
 });
 
-const RUNNER_URL = process.env.RUNNER_URL || "http://127.0.0.1:4000";
 const RUNNER_SECRET =
   process.env.RUNNER_SECRET || process.env.BETTER_AUTH_SECRET || "codelab-runner-dev-secret";
 
@@ -95,6 +95,17 @@ export async function POST(request: NextRequest) {
 
     // Server generates cryptographically secure, unique execution ID
     const serverExecutionId = `exec_${Date.now()}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+
+    const runnerReady = await ensureRunnerAvailable();
+    if (!runnerReady.ok) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: runnerReady.error || "CodeLab execution runner is unreachable.",
+        },
+        { status: 503 },
+      );
+    }
 
     // Connect to runner service with internal secret authentication
     let runnerResponse: Response;

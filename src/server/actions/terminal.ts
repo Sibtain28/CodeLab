@@ -5,9 +5,9 @@ import type { DevSessionInfo } from "../../../runner/types";
 import { SetupRequiredError } from "../config";
 import { AccessError, requireProjectAccess } from "../dal";
 import { syncDatabaseToDisk, syncDiskToDatabase } from "../git";
+import { ensureRunnerAvailable, RUNNER_URL } from "../runner-supervisor";
 import { signTerminalToken } from "../terminal-token";
 
-const RUNNER_URL = process.env.RUNNER_URL || "http://127.0.0.1:4000";
 const RUNNER_SECRET =
   process.env.RUNNER_SECRET || process.env.BETTER_AUTH_SECRET || "codelab-runner-dev-secret";
 
@@ -51,6 +51,14 @@ export async function createTerminalSessionAction(
       await syncDatabaseToDisk(projectId);
     } catch {
       // Non-fatal if DB sync encounters issue
+    }
+
+    const runnerReady = await ensureRunnerAvailable();
+    if (!runnerReady.ok) {
+      return {
+        ok: false,
+        error: runnerReady.error || `Development runner service is unreachable at ${RUNNER_URL}.`,
+      };
     }
 
     let runnerRes: Response;
@@ -110,6 +118,11 @@ export async function listTerminalSessionsAction(projectIdInput: unknown): Promi
 
   try {
     const { projectId } = await requireProjectAccess(parsedPid.data);
+
+    const runnerReady = await ensureRunnerAvailable();
+    if (!runnerReady.ok) {
+      return { ok: true, sessions: [] };
+    }
 
     const runnerRes = await fetch(
       `${RUNNER_URL}/dev/session/list?projectId=${encodeURIComponent(projectId)}`,
@@ -184,6 +197,8 @@ export async function closeTerminalSessionAction(
   try {
     const { projectId } = await requireProjectAccess(parsedPid.data, { write: true });
 
+    await ensureRunnerAvailable();
+
     const runnerRes = await fetch(`${RUNNER_URL}/dev/session/close`, {
       method: "POST",
       headers: {
@@ -222,6 +237,8 @@ export async function renameTerminalSessionAction(
 
   try {
     const { projectId } = await requireProjectAccess(parsedPid.data, { write: true });
+
+    await ensureRunnerAvailable();
 
     const runnerRes = await fetch(`${RUNNER_URL}/dev/session/rename`, {
       method: "POST",

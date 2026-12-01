@@ -580,6 +580,22 @@ codelab/
   - **UI Error & Observer States:** Replaced indefinite "Initializing dev terminal..." spinner with styled error alerts, diagnostic reason messages, and an interactive "Retry Connection" button.
   - **Viewer/Observer Support:** Displays an idle state for Viewers without failing permissions or freezing the UI.
 
+### Phase 8.9 — Runner Auto-Supervisor, Container Port Mapping & Live Preview Proxy Reliability (Completed & Verified)
+- **Automatic Runner Process Supervision ([src/server/runner-supervisor.ts](file:///Users/sibtainahmedqureshi/codelab/src/server/runner-supervisor.ts), [package.json](file:///Users/sibtainahmedqureshi/codelab/package.json)):**
+  - Resolved `runner service unreachable at 127.0.0.1:4000`: updated `npm run dev` to run `scripts/dev-all.mjs` (launching Next.js, Collab, and Runner together), while adding `dev:next` for standalone Next.js dev.
+  - Added `ensureRunnerAvailable()` across terminal actions (`createTerminalSessionAction`, `listTerminalSessionsAction`, `closeTerminalSessionAction`, `renameTerminalSessionAction`), preview server actions (`startDevServerAction`, `stopDevServerAction`, `restartDevServerAction`, `getDevServerStatusAction`), `/api/preview/[projectId]/[[...path]]`, and `/api/run` so the Next.js backend automatically starts `tsx runner/index.ts` in the background if port 4000 is not yet responding.
+- **Secure Loopback Container Port Bindings ([runner/dev-session.ts](file:///Users/sibtainahmedqureshi/codelab/runner/dev-session.ts)):**
+  - Resolved Docker Desktop (macOS/Windows) bridge IP unreachability (`172.17.x.x`): bound standard development server ports (`3000`, `3001`, `5173`, `5174`, `5000`, `8000`, `8080`, `4200`, `8888`) strictly to host loopback ephemeral ports (`-p 127.0.0.1::<port>`) during persistent container creation so `docker port` maps reliably without exposing containers to `0.0.0.0`.
+  - Upgraded container inspection in `ensureProjectDevContainer()` to automatically replace legacy containers created without port bindings.
+- **In-Container Exec Proxy Fallback & Terminal-Started Server Discovery ([runner/preview-proxy.ts](file:///Users/sibtainahmedqureshi/codelab/runner/preview-proxy.ts), [runner/dev-server.ts](file:///Users/sibtainahmedqureshi/codelab/runner/dev-server.ts)):**
+  - Enhanced `resolveContainerTarget()` with TCP reachability testing (`canConnectTcp`) and an in-container HTTP exec forwarder fallback (Node.js / Python) for arbitrary/unmapped ports opened in user terminals.
+  - Updated `checkAndSyncDevServerStatus()` to discover active listening ports started directly from interactive terminals (`npm run dev`, `python3 -m http.server`, `npx vite`, etc.) and automatically switch Live Preview to `running` on the active port.
+  - Updated `isPortListeningInContainer()` and `startDevServer()` in `runner/dev-server.ts` to run with `-u 1000:1000`, `/bin/sh` + `/bin/bash` fallback, and Node/Python/nc port probing so minimal Alpine containers work identically to `codelab-dev-env`.
+- **GitHub Import Dialog Improvements ([src/components/dashboard/github-dialogs.tsx](file:///Users/sibtainahmedqureshi/codelab/src/components/dashboard/github-dialogs.tsx), [src/server/actions/github.ts](file:///Users/sibtainahmedqureshi/codelab/src/server/actions/github.ts)):**
+  - Added "Import by URL (Public/Private)" tab alongside repository browsing, optional OAuth connection button inside the import dialog, and clearer error messages for private/inaccessible repositories.
+- **Live E2E Docker Verification:**
+  - Executed a full isolated Docker end-to-end test: created a persistent dev container session, executed terminal commands via WebSocket (`/terminal`), started an HTTP server directly inside the terminal on port 3000, verified auto-detection via `/dev/server/status`, and confirmed HTTP 200 HTML transformation via `/preview/:projectId/3000/`.
+
 ---
 
 ## Automated Verification Status (All Passing)

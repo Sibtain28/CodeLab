@@ -108,16 +108,9 @@ export async function isPortListeningInContainer(
   port: number,
 ): Promise<boolean> {
   try {
-    // Python one-liner to test loopback connection inside container
-    const pyScript = `import socket,sys; s=socket.socket(); s.settimeout(0.5); res=s.connect_ex(('127.0.0.1', ${port})); s.close(); sys.exit(0 if res==0 else 1)`;
-    const { stdout } = await execFileAsync("docker", [
-      "exec",
-      containerName,
-      "python3",
-      "-c",
-      pyScript,
-    ]);
-    void stdout;
+    // Test loopback TCP port inside container without requiring Python
+    const probeCmd = `if command -v python3 >/dev/null 2>&1; then python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.5); res=s.connect_ex(('127.0.0.1', ${port})); s.close(); sys.exit(0 if res==0 else 1)"; elif command -v node >/dev/null 2>&1; then node -e "const s=require('net').connect(${port},'127.0.0.1'); s.on('connect',()=>process.exit(0)); s.on('error',()=>process.exit(1)); setTimeout(()=>process.exit(1),500);"; else nc -z 127.0.0.1 ${port}; fi`;
+    await execFileAsync("docker", ["exec", containerName, "/bin/sh", "-c", probeCmd]);
     return true;
   } catch {
     return false;
@@ -194,12 +187,13 @@ export async function startDevServer(
   };
   managedServers.set(projectId, server);
 
-  // Spawn command inside container via docker exec
+  // Spawn command inside container via docker exec (fallback gracefully from /bin/bash to /bin/sh)
+  const shellCmd = `if [ -x /bin/bash ]; then exec /bin/bash -lc "${command.replace(/"/g, '\\"')}"; else exec /bin/sh -lc "${command.replace(/"/g, '\\"')}"; fi`;
   const child = spawn("docker", [
     "exec",
     "-i",
     "-u",
-    "developer",
+    "1000:1000",
     "-w",
     "/workspace",
     "-e",
@@ -211,9 +205,9 @@ export async function startDevServer(
     "-e",
     "CI=true",
     containerName,
-    "/bin/bash",
+    "/bin/sh",
     "-c",
-    command,
+    shellCmd,
   ]);
 
   server.child = child;
@@ -421,10 +415,13 @@ export async function checkAndSyncDevServerStatus(projectId: string): Promise<De
       }
 
       // If server was stopped or error, but a port is actively open in container (e.g. user ran npm run dev in terminal)
-      if (current.status !== "running" && openPorts.includes(current.port)) {
+      if (current.status !== "running") {
+        const matchedPort = openPorts.includes(current.port) ? current.port : openPorts[0];
+        current.port = matchedPort;
         current.status = "running";
         const server = managedServers.get(projectId);
         if (server) {
+          server.port = matchedPort;
           server.status = "running";
         }
       }

@@ -22,6 +22,7 @@ import {
   importGitHubRepositoryAction,
   listGitHubRepositoriesAction,
 } from "@/server/actions/github";
+import { signInWithGitHubAction } from "@/server/actions/auth";
 import type { GitHubConnectionStatus, GitHubRepository } from "@/server/github";
 
 export function GitHubIcon({ className }: { className?: string }) {
@@ -58,13 +59,16 @@ export function ImportGitHubDialog({
 
 function ImportGitHubDialogContent({ onClose }: { onClose: () => void }) {
   const router = useRouter();
+  const [activeTab, setActiveTab] = useState<"browse" | "url">("browse");
   const [status, setStatus] = useState<GitHubConnectionStatus | null>(null);
+  const [oauthConfigured, setOauthConfigured] = useState(false);
   const [statusLoading, setStatusLoading] = useState(true);
   const [tokenInput, setTokenInput] = useState("");
   const [connecting, setConnecting] = useState(false);
+  const [oauthConnecting, setOauthConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
 
-  // Repositories state
+  // Repositories state (browse mode)
   const [repos, setRepos] = useState<GitHubRepository[]>([]);
   const [reposLoading, setReposLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -73,6 +77,14 @@ function ImportGitHubDialogContent({ onClose }: { onClose: () => void }) {
   const [selectedLanguage, setSelectedLanguage] = useState<Language>("TypeScript");
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+
+  // URL import mode state
+  const [urlInput, setUrlInput] = useState("");
+  const [urlProjectName, setUrlProjectName] = useState("");
+  const [urlLanguage, setUrlLanguage] = useState<Language>("TypeScript");
+  const [urlVisibility, setUrlVisibility] = useState<"public" | "private">("public");
+  const [urlImporting, setUrlImporting] = useState(false);
+  const [urlError, setUrlError] = useState<string | null>(null);
 
   const fetchRepos = async () => {
     setReposLoading(true);
@@ -93,6 +105,9 @@ function ImportGitHubDialogContent({ onClose }: { onClose: () => void }) {
       const res = await getGitHubStatusAction();
       if (res.ok && res.status) {
         setStatus(res.status);
+        if (res.oauthConfigured !== undefined) {
+          setOauthConfigured(res.oauthConfigured);
+        }
         if (res.status.connected) {
           fetchRepos();
         }
@@ -108,6 +123,9 @@ function ImportGitHubDialogContent({ onClose }: { onClose: () => void }) {
       if (!active) return;
       if (res.ok && res.status) {
         setStatus(res.status);
+        if (res.oauthConfigured !== undefined) {
+          setOauthConfigured(res.oauthConfigured);
+        }
         if (res.status.connected) {
           setReposLoading(true);
           listGitHubRepositoriesAction().then((repoRes) => {
@@ -125,6 +143,24 @@ function ImportGitHubDialogContent({ onClose }: { onClose: () => void }) {
       active = false;
     };
   }, []);
+
+  const handleOAuthConnect = async () => {
+    if (oauthConnecting) return;
+    setOauthConnecting(true);
+    setConnectError(null);
+    try {
+      const res = await signInWithGitHubAction("/onboarding/github");
+      if (res.ok && res.url) {
+        window.location.href = res.url;
+      } else {
+        setConnectError(res.error || "GitHub OAuth is not configured or unavailable.");
+      }
+    } catch (err) {
+      setConnectError(err instanceof Error ? err.message : "Failed to initiate GitHub sign-in.");
+    } finally {
+      setOauthConnecting(false);
+    }
+  };
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -172,6 +208,18 @@ function ImportGitHubDialogContent({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const handleUrlChange = (value: string) => {
+    setUrlInput(value);
+    setUrlError(null);
+    const trimmed = value.trim();
+    // Parse repo name from URL e.g. https://github.com/vercel/next.js or vercel/next.js
+    const match = trimmed.match(/(?:github\.com\/)?([^/]+)\/([^/#?]+?)(?:\.git)?$/i);
+    if (match && match[2]) {
+      const name = match[2];
+      setUrlProjectName(name);
+    }
+  };
+
   const handleImport = async () => {
     if (!selectedRepo || importing) return;
     setImporting(true);
@@ -198,6 +246,50 @@ function ImportGitHubDialogContent({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const handleUrlImport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const rawUrl = urlInput.trim();
+    if (!rawUrl || urlImporting) return;
+
+    let normalizedUrl = rawUrl;
+    let repoFullName = "";
+
+    if (/^https?:\/\//i.test(rawUrl)) {
+      normalizedUrl = rawUrl.endsWith(".git") ? rawUrl : `${rawUrl}.git`;
+      const match = rawUrl.match(/github\.com\/([^/]+)\/([^/#?]+)/i);
+      repoFullName = match ? `${match[1]}/${match[2].replace(/\.git$/, "")}` : "imported-repo";
+    } else if (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(rawUrl)) {
+      repoFullName = rawUrl;
+      normalizedUrl = `https://github.com/${rawUrl}.git`;
+    } else {
+      setUrlError("Please enter a valid GitHub URL (e.g. https://github.com/owner/repo) or owner/repo.");
+      return;
+    }
+
+    setUrlImporting(true);
+    setUrlError(null);
+
+    try {
+      const pName = urlProjectName.trim() || repoFullName.split("/").pop() || "imported-project";
+      const res = await importGitHubRepositoryAction({
+        cloneUrl: normalizedUrl,
+        repoFullName,
+        projectName: pName,
+        language: urlLanguage,
+        visibility: urlVisibility,
+      });
+
+      if (res.ok && res.projectId) {
+        onClose();
+        router.push(`/workspace/${res.projectId}`);
+      } else {
+        setUrlError(res.error || "Failed to clone repository.");
+      }
+    } finally {
+      setUrlImporting(false);
+    }
+  };
+
   const filteredRepos = repos.filter(
     (r) =>
       r.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -206,33 +298,186 @@ function ImportGitHubDialogContent({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="space-y-4 pt-1">
-        {statusLoading ? (
-          <div className="flex items-center justify-center py-12 text-fg-subtle text-[12.5px]">
-            <LoaderCircle className="h-4 w-4 animate-spin mr-2 text-accent" />
-            Checking GitHub connection...
-          </div>
-        ) : !status?.connected ? (
-          /* Connect Form */
-          <form onSubmit={handleConnect} className="space-y-3.5">
-            <div className="rounded-lg border border-line bg-canvas p-3.5 text-[12px] leading-5 text-fg-muted">
-              <p className="font-medium text-fg mb-1 flex items-center gap-1.5">
-                <GitHubIcon className="h-4 w-4" /> Connect your GitHub Account
-              </p>
-              <p>
-                Provide a GitHub Personal Access Token (PAT) with <code className="font-mono text-accent">repo</code> and{" "}
-                <code className="font-mono text-accent">read:user</code> scopes. Your credentials stay secure server-side.
-              </p>
-              <a
-                href="https://github.com/settings/tokens/new?scopes=repo,read:user&description=CodeLab%20IDE"
-                target="_blank"
-                rel="noreferrer"
-                className="mt-2 inline-flex items-center gap-1 text-[11.5px] font-medium text-accent hover:underline"
-              >
-                Create Personal Access Token on GitHub <ExternalLink className="h-3 w-3" />
-              </a>
-            </div>
+      {/* Navigation tabs */}
+      <div className="flex border-b border-line gap-2">
+        <button
+          type="button"
+          onClick={() => setActiveTab("browse")}
+          className={cn(
+            "pb-2 text-[12.5px] font-medium border-b-2 -mb-px transition-colors",
+            activeTab === "browse"
+              ? "border-accent text-accent font-semibold"
+              : "border-transparent text-fg-subtle hover:text-fg",
+          )}
+        >
+          Your Repositories {status?.connected && repos.length > 0 && `(${repos.length})`}
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("url")}
+          className={cn(
+            "pb-2 text-[12.5px] font-medium border-b-2 -mb-px transition-colors",
+            activeTab === "url"
+              ? "border-accent text-accent font-semibold"
+              : "border-transparent text-fg-subtle hover:text-fg",
+          )}
+        >
+          Import by URL (Public/Private)
+        </button>
+      </div>
 
-            <Field label="Personal Access Token" htmlFor="github-token-input" error={connectError || undefined}>
+      {activeTab === "url" ? (
+        /* Direct URL Import Tab */
+        <form onSubmit={handleUrlImport} className="space-y-3.5">
+          <div className="rounded-lg border border-line bg-canvas p-3 text-[12px] leading-5 text-fg-muted">
+            <p className="font-medium text-fg mb-1 flex items-center gap-1.5">
+              <Globe className="h-4 w-4 text-accent" /> Clone Any Repository
+            </p>
+            <p>
+              Paste any GitHub repository URL to import it directly into a new CodeLab workspace. Public
+              repositories clone instantly with no sign-in required.
+            </p>
+          </div>
+
+          <Field
+            label="GitHub Repository URL or owner/repo"
+            htmlFor="github-url-input"
+            error={urlError || undefined}
+            hint="Example: https://github.com/facebook/react or vercel/next.js"
+          >
+            <input
+              id="github-url-input"
+              type="text"
+              placeholder="https://github.com/owner/repository"
+              value={urlInput}
+              onChange={(e) => handleUrlChange(e.target.value)}
+              className={inputClasses}
+              disabled={urlImporting}
+              autoFocus
+            />
+          </Field>
+
+          <Field label="Project Name in CodeLab" htmlFor="github-url-project-name">
+            <input
+              id="github-url-project-name"
+              type="text"
+              placeholder="e.g. my-cool-project"
+              value={urlProjectName}
+              onChange={(e) => setUrlProjectName(e.target.value)}
+              className={inputClasses}
+              disabled={urlImporting}
+            />
+          </Field>
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Primary Language" htmlFor="github-url-language">
+              <select
+                id="github-url-language"
+                value={urlLanguage}
+                onChange={(e) => setUrlLanguage(e.target.value as Language)}
+                className={inputClasses}
+                disabled={urlImporting}
+              >
+                {LANGUAGES.map((l) => (
+                  <option key={l} value={l}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            <Field label="Visibility" htmlFor="github-url-visibility">
+              <select
+                id="github-url-visibility"
+                value={urlVisibility}
+                onChange={(e) => setUrlVisibility(e.target.value as "public" | "private")}
+                className={inputClasses}
+                disabled={urlImporting}
+              >
+                <option value="private">Private (Only you)</option>
+                <option value="public">Public</option>
+              </select>
+            </Field>
+          </div>
+
+          <ModalActions>
+            <Button type="button" variant="secondary" onClick={onClose} disabled={urlImporting}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={urlImporting || !urlInput.trim()}>
+              {urlImporting ? (
+                <>
+                  <LoaderCircle className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                  Cloning & Importing...
+                </>
+              ) : (
+                "Import Repository"
+              )}
+            </Button>
+          </ModalActions>
+        </form>
+      ) : statusLoading ? (
+        <div className="flex items-center justify-center py-12 text-fg-subtle text-[12.5px]">
+          <LoaderCircle className="h-4 w-4 animate-spin mr-2 text-accent" />
+          Checking GitHub connection...
+        </div>
+      ) : !status?.connected ? (
+        /* Connect Form */
+        <div className="space-y-4">
+          <div className="rounded-lg border border-line bg-canvas p-3.5 text-[12px] leading-5 text-fg-muted">
+            <p className="font-medium text-fg mb-1 flex items-center gap-1.5">
+              <GitHubIcon className="h-4 w-4" /> Connect your GitHub Account
+            </p>
+            <p>
+              Connect your account to view your repositories, clone private projects, and sync commits directly
+              from CodeLab.
+            </p>
+          </div>
+
+          {oauthConfigured && (
+            <div className="space-y-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="lg"
+                className="w-full flex items-center justify-center gap-2 border border-line bg-panel hover:bg-hover text-fg font-medium shadow-xs"
+                disabled={oauthConnecting}
+                onClick={handleOAuthConnect}
+              >
+                {oauthConnecting ? (
+                  <LoaderCircle className="h-4 w-4 animate-spin mr-1.5" />
+                ) : (
+                  <GitHubIcon className="h-4 w-4 text-fg" />
+                )}
+                <span>Continue with GitHub</span>
+              </Button>
+              <div className="relative my-2 flex items-center justify-center">
+                <div className="absolute inset-0 flex items-center">
+                  <div className="w-full border-t border-line" />
+                </div>
+                <div className="relative bg-panel px-3 font-mono text-[10px] uppercase tracking-wider text-fg-subtle">
+                  or connect with Personal Access Token
+                </div>
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleConnect} className="space-y-3.5">
+            <Field
+              label="Personal Access Token"
+              htmlFor="github-token-input"
+              error={connectError || undefined}
+              hint={
+                <a
+                  href="https://github.com/settings/tokens/new?scopes=repo,read:user&description=CodeLab%20IDE"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
+                >
+                  Create Personal Access Token on GitHub (repo, read:user scopes) <ExternalLink className="h-3 w-3" />
+                </a>
+              }
+            >
               <input
                 id="github-token-input"
                 type="password"
@@ -241,7 +486,7 @@ function ImportGitHubDialogContent({ onClose }: { onClose: () => void }) {
                 onChange={(e) => setTokenInput(e.target.value)}
                 className={inputClasses}
                 disabled={connecting}
-                autoFocus
+                autoFocus={!oauthConfigured}
               />
             </Field>
 
@@ -256,12 +501,13 @@ function ImportGitHubDialogContent({ onClose }: { onClose: () => void }) {
                     Connecting...
                   </>
                 ) : (
-                  "Connect GitHub"
+                  "Connect with Token"
                 )}
               </Button>
             </ModalActions>
           </form>
-        ) : (
+        </div>
+      ) : (
           /* Connected: Repository List & Import Form */
           <div className="space-y-4">
             {/* User chip */}
