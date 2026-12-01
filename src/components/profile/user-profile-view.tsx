@@ -25,6 +25,7 @@ import { inputClasses } from "@/components/ui/modal";
 import { cn } from "@/lib/cn";
 import type { ProjectSummary } from "@/lib/projects";
 import { importGitHubRepositoryAction } from "@/server/actions/github";
+import { signInWithGitHubAction } from "@/server/actions/auth";
 import type { DetailedGitHubProfile, GitHubRepository } from "@/server/github";
 
 interface UserProfileViewProps {
@@ -56,8 +57,30 @@ export function UserProfileView({
   const [repoSearch, setRepoSearch] = useState("");
   const [langFilter, setLangFilter] = useState<string>("all");
   const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [oauthLoading, setOauthLoading] = useState(false);
+  const [oauthError, setOauthError] = useState<string | null>(null);
   const [importingRepoId, setImportingRepoId] = useState<number | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+
+  const handleGitHubSignIn = async () => {
+    if (oauthLoading) return;
+    setOauthLoading(true);
+    setOauthError(null);
+    try {
+      const res = await signInWithGitHubAction("/profile");
+      if (res.ok && res.url) {
+        window.location.href = res.url;
+      } else {
+        // Fallback to opening the connect modal (which supports PAT or shows OAuth details)
+        setOauthError(res.error || "GitHub OAuth is not configured.");
+        setConnectModalOpen(true);
+      }
+    } catch (err) {
+      setOauthError(err instanceof Error ? err.message : "Failed to start GitHub sign-in.");
+    } finally {
+      setOauthLoading(false);
+    }
+  };
 
   const displayName = profile.name || user.name || "CodeLab User";
   const username = profile.username || user.email.split("@")[0];
@@ -141,10 +164,16 @@ export function UserProfileView({
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => setConnectModalOpen(true)}
+              disabled={oauthLoading}
+              onClick={handleGitHubSignIn}
               className="text-[12px]"
             >
-              <GitHubIcon className="mr-1.5 h-3.5 w-3.5" /> Connect GitHub
+              {oauthLoading ? (
+                <LoaderCircle className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <GitHubIcon className="mr-1.5 h-3.5 w-3.5" />
+              )}
+              Sign in with GitHub
             </Button>
           )}
         </div>
@@ -188,14 +217,35 @@ export function UserProfileView({
 
             {/* Action Button */}
             {!profile.connected ? (
-              <Button
-                variant="primary"
-                size="sm"
-                className="w-full"
-                onClick={() => setConnectModalOpen(true)}
-              >
-                <GitHubIcon className="mr-1.5 h-3.5 w-3.5" /> Connect GitHub Account
-              </Button>
+              <div className="space-y-2">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="w-full"
+                  disabled={oauthLoading}
+                  onClick={handleGitHubSignIn}
+                >
+                  {oauthLoading ? (
+                    <LoaderCircle className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <GitHubIcon className="mr-1.5 h-3.5 w-3.5" />
+                  )}
+                  Sign in with GitHub
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="w-full"
+                  onClick={() => setConnectModalOpen(true)}
+                >
+                  Connect with Token
+                </Button>
+                {oauthError && (
+                  <p className="rounded-md bg-danger/[0.06] p-2 text-[11px] leading-relaxed text-danger ring-1 ring-inset ring-danger/20">
+                    {oauthError}
+                  </p>
+                )}
+              </div>
             ) : (
               <a
                 href={profile.htmlUrl || `https://github.com/${username}`}
@@ -347,10 +397,20 @@ export function UserProfileView({
                     <div className="rounded-xl border border-line bg-panel p-8 text-center text-fg-subtle text-[13px]">
                       {!profile.connected ? (
                         <div className="space-y-3">
-                          <p>Connect your GitHub account to showcase your repositories here.</p>
-                          <Button size="sm" onClick={() => setConnectModalOpen(true)}>
-                            <GitHubIcon className="mr-1.5 h-3.5 w-3.5" /> Connect GitHub
-                          </Button>
+                          <p>Sign in with GitHub to view your GitHub profile and showcase your repositories here.</p>
+                          <div className="flex flex-wrap items-center justify-center gap-2">
+                            <Button size="sm" disabled={oauthLoading} onClick={handleGitHubSignIn}>
+                              {oauthLoading ? (
+                                <LoaderCircle className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <GitHubIcon className="mr-1.5 h-3.5 w-3.5" />
+                              )}
+                              Sign in with GitHub
+                            </Button>
+                            <Button size="sm" variant="secondary" onClick={() => setConnectModalOpen(true)}>
+                              Connect with Token
+                            </Button>
+                          </div>
                         </div>
                       ) : (
                         <p>No repositories found for this account.</p>

@@ -699,7 +699,26 @@ function ConnectGitHubForm({
 }) {
   const [tokenInput, setTokenInput] = useState("");
   const [connecting, setConnecting] = useState(false);
+  const [oauthConnecting, setOauthConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleOAuthConnect = async () => {
+    if (oauthConnecting) return;
+    setOauthConnecting(true);
+    setError(null);
+    try {
+      const res = await signInWithGitHubAction("/profile");
+      if (res.ok && res.url) {
+        window.location.href = res.url;
+      } else {
+        setError(res.error || "GitHub OAuth is not configured in .env.");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to initiate GitHub sign-in.");
+    } finally {
+      setOauthConnecting(false);
+    }
+  };
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -722,7 +741,33 @@ function ConnectGitHubForm({
   };
 
   return (
-    <form onSubmit={handleConnect} className="space-y-4 pt-1">
+    <div className="space-y-4 pt-1">
+      <Button
+        type="button"
+        variant="secondary"
+        size="lg"
+        className="w-full flex items-center justify-center gap-2 border border-line bg-panel hover:bg-hover text-fg font-medium shadow-xs"
+        disabled={oauthConnecting || connecting}
+        onClick={handleOAuthConnect}
+      >
+        {oauthConnecting ? (
+          <LoaderCircle className="h-4 w-4 animate-spin mr-1.5" />
+        ) : (
+          <GitHubIcon className="h-4 w-4 text-fg" />
+        )}
+        <span>Sign in with GitHub</span>
+      </Button>
+
+      <div className="relative my-1 flex items-center justify-center">
+        <div className="absolute inset-0 flex items-center">
+          <div className="w-full border-t border-line" />
+        </div>
+        <div className="relative bg-panel px-3 font-mono text-[10px] uppercase tracking-wider text-fg-subtle">
+          or use a Personal Access Token
+        </div>
+      </div>
+
+      <form onSubmit={handleConnect} className="space-y-4">
       <div className="rounded-lg border border-line bg-canvas p-3.5 text-[12px] leading-5 text-fg-muted">
         <p className="font-medium text-fg mb-1 flex items-center gap-1.5">
           <GitHubIcon className="h-4 w-4" /> Secure GitHub Authentication
@@ -770,5 +815,6 @@ function ConnectGitHubForm({
         </Button>
       </ModalActions>
     </form>
+    </div>
   );
 }

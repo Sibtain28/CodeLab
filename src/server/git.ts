@@ -271,7 +271,12 @@ export async function syncDatabaseToDisk(
     expectedPaths.add(file.path);
   }
 
-  // Remove files that were deleted in DB (preserving ignored dirs like node_modules)
+  // Remove files that were deleted in DB (preserving ignored dirs like node_modules).
+  // Safety guard: never wipe a non-empty .git working tree if DB returned 0 files.
+  if (projectFiles.length === 0 && existsSync(join(repoDir, ".git"))) {
+    return;
+  }
+
   const existingFiles = listFilesRecursively(repoDir);
   for (const existing of existingFiles) {
     if (!expectedPaths.has(existing)) {

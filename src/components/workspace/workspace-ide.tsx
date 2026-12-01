@@ -57,7 +57,6 @@ import { FileExplorer, allFolders } from "./file-explorer";
 import { QuickOpenDialog } from "./quick-open-dialog";
 import { SearchPanel } from "./search-panel";
 import { SourceControlPanel } from "./source-control-panel";
-import DiffViewer from "./diff-viewer";
 import { LivePreview } from "./live-preview";
 import { getFileDiffAction, stageFilesAction, unstageFilesAction } from "@/server/actions/git";
 import { InviteDialog, type PendingInvite } from "./invite-dialog";
@@ -72,6 +71,7 @@ const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(mi
 
 /** The LiveKit client only loads for saved projects (never for the demo). */
 const LiveCall = dynamic(() => import("./call/live-call"), { ssr: false });
+const DiffViewer = dynamic(() => import("./diff-viewer"), { ssr: false });
 
 function without<T>(record: Record<string, T>, key: string) {
   const next = { ...record };
