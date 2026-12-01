@@ -25,7 +25,7 @@ async function main() {
     process.exit(1);
   }
 
-  const port = Number(process.env.COLLAB_PORT ?? 1234);
+  const port = Number(process.env.PORT || process.env.COLLAB_PORT || 1234);
   const allowedOrigins = (process.env.COLLAB_ALLOWED_ORIGINS ?? defaultOrigins(process.env.BETTER_AUTH_URL!))
     .split(",")
     .map((o) => o.trim())
