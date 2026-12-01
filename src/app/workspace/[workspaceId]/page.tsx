@@ -39,6 +39,17 @@ async function ProjectWorkspace({ params }: { params: Promise<{ workspaceId: str
 
   const collabUrl = process.env.COLLAB_URL?.trim() || null;
   const collabProblem = collabUrl ? await checkLocalCollabServer(collabUrl) : null;
+  const rawRunnerUrl =
+    process.env.NEXT_PUBLIC_RUNNER_WS_URL?.trim() ||
+    process.env.RUNNER_WS_URL?.trim() ||
+    process.env.RUNNER_URL?.trim() ||
+    null;
+  const runnerWsUrl = rawRunnerUrl
+    ? rawRunnerUrl
+        .replace(/^https:\/\//i, "wss://")
+        .replace(/^http:\/\//i, "ws://")
+        .replace(/\/+$/, "")
+    : null;
 
   const files = Object.fromEntries(data.files.map((f) => [f.path, f.content]));
   const versions = Object.fromEntries(data.files.map((f) => [f.path, f.version]));
@@ -78,6 +89,7 @@ async function ProjectWorkspace({ params }: { params: Promise<{ workspaceId: str
         // Read at request time, so one build works in every environment.
         collabUrl,
         collabProblem,
+        runnerWsUrl,
         callsConfigured: readLiveKitConfig().ok,
       }}
     />

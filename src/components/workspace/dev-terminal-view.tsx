@@ -6,6 +6,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import { RotateCw } from "lucide-react";
+import { resolveRunnerWsBaseUrl } from "@/lib/runner-ws";
 
 export interface DevTerminalViewHandle {
   clear: () => void;
@@ -17,6 +18,7 @@ export interface DevTerminalViewHandle {
 
 interface DevTerminalViewProps {
   projectId: string;
+  runnerWsUrl?: string | null;
   sessionId: string;
   token: string;
   readOnly?: boolean;
@@ -30,6 +32,7 @@ interface DevTerminalViewProps {
 
 export function DevTerminalView({
   projectId,
+  runnerWsUrl,
   sessionId,
   token,
   readOnly = false,
@@ -48,6 +51,7 @@ export function DevTerminalView({
   const syncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const tokenRef = useRef(token);
+  const runnerWsUrlRef = useRef(runnerWsUrl);
   const readOnlyRef = useRef(readOnly);
   const isActiveRef = useRef(isActive);
   const onStatusChangeRef = useRef(onStatusChange);
@@ -57,6 +61,7 @@ export function DevTerminalView({
 
   useEffect(() => {
     tokenRef.current = token;
+    runnerWsUrlRef.current = runnerWsUrl;
     readOnlyRef.current = readOnly;
     isActiveRef.current = isActive;
     onStatusChangeRef.current = onStatusChange;
@@ -160,9 +165,8 @@ export function DevTerminalView({
     });
 
     // Establish WebSocket connection
-    const host = window.location.hostname || "localhost";
-    const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${wsProto}//${host}:4000/terminal?token=${encodeURIComponent(tokenRef.current)}&sessionId=${encodeURIComponent(sessionId)}`;
+    const wsBase = resolveRunnerWsBaseUrl(runnerWsUrlRef.current);
+    const wsUrl = `${wsBase}/terminal?token=${encodeURIComponent(tokenRef.current)}&sessionId=${encodeURIComponent(sessionId)}`;
 
     setConnectionStatus("connecting");
     onStatusChangeRef.current?.("connecting");
@@ -207,7 +211,7 @@ export function DevTerminalView({
     ws.onerror = () => {
       setConnectionStatus("disconnected");
       onStatusChangeRef.current?.("disconnected");
-      term.writeln("\r\n\x1b[31m[WebSocket connection error: cannot reach runner service on port 4000]\x1b[0m");
+      term.writeln(`\r\n\x1b[31m[WebSocket connection error: cannot reach runner service at ${wsBase}]\x1b[0m`);
     };
 
     ws.onclose = (event) => {
@@ -277,9 +281,8 @@ export function DevTerminalView({
 
   const handleReconnect = () => {
     if (!termRef.current) return;
-    const host = window.location.hostname || "localhost";
-    const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${wsProto}//${host}:4000/terminal?token=${encodeURIComponent(tokenRef.current)}&sessionId=${encodeURIComponent(sessionId)}`;
+    const wsBase = resolveRunnerWsBaseUrl(runnerWsUrlRef.current);
+    const wsUrl = `${wsBase}/terminal?token=${encodeURIComponent(tokenRef.current)}&sessionId=${encodeURIComponent(sessionId)}`;
 
     setConnectionStatus("connecting");
     onStatusChange?.("connecting");

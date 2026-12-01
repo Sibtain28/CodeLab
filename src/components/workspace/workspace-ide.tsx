@@ -43,6 +43,7 @@ import {
   saveFile as saveFileAction,
 } from "@/server/actions/files";
 import { useMediaQuery } from "@/lib/use-media-query";
+import { resolveRunnerWsBaseUrl } from "@/lib/runner-ws";
 import {
   BottomPanel,
   type BottomTab,
@@ -137,6 +138,8 @@ export interface WorkspacePersistence {
   collabUrl: string | null;
   /** Set when the app server already knows live editing can't work (local dev). */
   collabProblem?: string | null;
+  /** WebSocket base URL for the runner service (e.g. wss://runner.example.com). */
+  runnerWsUrl?: string | null;
   /** True when LiveKit is configured on the server (calls can be joined). */
   callsConfigured: boolean;
 }
@@ -1257,9 +1260,8 @@ export function WorkspaceIDE({
       });
 
       // Connect to interactive WebSocket terminal
-      const host = window.location.hostname || "localhost";
-      const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const wsUrl = `${wsProto}//${host}:4000/terminal?token=${encodeURIComponent(data.token)}&executionId=${encodeURIComponent(data.executionId)}`;
+      const wsBase = resolveRunnerWsBaseUrl(persistence?.runnerWsUrl);
+      const wsUrl = `${wsBase}/terminal?token=${encodeURIComponent(data.token)}&executionId=${encodeURIComponent(data.executionId)}`;
       const ws = new WebSocket(wsUrl);
       activeSocketRef.current = ws;
       ws.onopen = () => {
@@ -1470,9 +1472,8 @@ export function WorkspaceIDE({
           `\x1b[2K\r\x1b[36mℹ Joined execution session: ${targetRemote.entrypoint} (${targetRemote.language}) started by ${targetRemote.startedBy}\x1b[0m\r\n`,
         );
 
-        const host = window.location.hostname || "localhost";
-        const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-        const wsUrl = `${wsProto}//${host}:4000/terminal?token=${encodeURIComponent(data.token)}&executionId=${encodeURIComponent(targetRemote.executionId)}`;
+        const wsBase = resolveRunnerWsBaseUrl(persistence?.runnerWsUrl);
+        const wsUrl = `${wsBase}/terminal?token=${encodeURIComponent(data.token)}&executionId=${encodeURIComponent(targetRemote.executionId)}`;
         const ws = new WebSocket(wsUrl);
         activeSocketRef.current = ws;
 
@@ -1528,7 +1529,7 @@ export function WorkspaceIDE({
     return () => {
       cancelled = true;
     };
-  }, [collab.remoteExecution, workspace.id, runState, executionInfo?.isObserver, appendOutput]);
+  }, [collab.remoteExecution, workspace.id, persistence?.runnerWsUrl, runState, executionInfo?.isObserver, appendOutput]);
 
   async function copyLink(): Promise<boolean> {
     const url = `${window.location.origin}/workspace/${workspace.id}`;
@@ -2097,6 +2098,7 @@ export function WorkspaceIDE({
               <div className="shrink-0" style={{ height: bottomHeight }}>
                 <BottomPanel
                   projectId={persistence?.projectId}
+                  runnerWsUrl={persistence?.runnerWsUrl}
                   tab={bottomTab}
                   onTabChange={setBottomTab}
                   onClose={() => setBottomOpen(false)}

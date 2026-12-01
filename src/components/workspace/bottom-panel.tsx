@@ -77,6 +77,7 @@ interface ClientDevSession {
 
 export function BottomPanel({
   projectId,
+  runnerWsUrl,
   tab,
   onTabChange,
   onClose,
@@ -95,6 +96,7 @@ export function BottomPanel({
   onFilesystemSync,
 }: {
   projectId?: string;
+  runnerWsUrl?: string | null;
   tab: BottomTab;
   onTabChange: (t: BottomTab) => void;
   onClose: () => void;
@@ -454,6 +456,7 @@ export function BottomPanel({
                 >
                   <DevTerminalView
                     projectId={projectId}
+                    runnerWsUrl={runnerWsUrl}
                     sessionId={s.id}
                     token={s.token}
                     readOnly={!!executionInfo?.isObserver}
