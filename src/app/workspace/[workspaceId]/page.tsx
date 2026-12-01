@@ -11,6 +11,7 @@ import { readLiveKitConfig } from "@/calls/token";
 import { checkLocalCollabServer } from "@/server/collab-health";
 import { AccessError, requireUser } from "@/server/dal";
 import { loadWorkspace, type WorkspaceData } from "@/server/projects";
+import { isLocalUrl, isProductionEnvironment } from "@/server/runner-supervisor";
 
 export const metadata: Metadata = {
   title: "Workspace",
@@ -37,19 +38,27 @@ async function ProjectWorkspace({ params }: { params: Promise<{ workspaceId: str
     throw error;
   }
 
-  const collabUrl = process.env.COLLAB_URL?.trim() || null;
+  const isProd = isProductionEnvironment();
+  const rawCollabUrl = process.env.COLLAB_URL?.trim() || null;
+  const collabUrl = rawCollabUrl
+    ? rawCollabUrl
+        .replace(/^https:\/\//i, "wss://")
+        .replace(/^http:\/\//i, "ws://")
+        .replace(/\/+$/, "")
+    : null;
   const collabProblem = collabUrl ? await checkLocalCollabServer(collabUrl) : null;
   const rawRunnerUrl =
     process.env.NEXT_PUBLIC_RUNNER_WS_URL?.trim() ||
     process.env.RUNNER_WS_URL?.trim() ||
     process.env.RUNNER_URL?.trim() ||
     null;
-  const runnerWsUrl = rawRunnerUrl
-    ? rawRunnerUrl
-        .replace(/^https:\/\//i, "wss://")
-        .replace(/^http:\/\//i, "ws://")
-        .replace(/\/+$/, "")
-    : null;
+  const runnerWsUrl =
+    rawRunnerUrl && !(isProd && isLocalUrl(rawRunnerUrl))
+      ? rawRunnerUrl
+          .replace(/^https:\/\//i, "wss://")
+          .replace(/^http:\/\//i, "ws://")
+          .replace(/\/+$/, "")
+      : null;
 
   const files = Object.fromEntries(data.files.map((f) => [f.path, f.content]));
   const versions = Object.fromEntries(data.files.map((f) => [f.path, f.version]));

@@ -1,9 +1,9 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { requireProjectAccess } from "@/server/dal";
+import { getRunnerUrl } from "@/server/runner-supervisor";
 import { signTerminalToken } from "@/server/terminal-token";
 import type { ActiveExecutionInfo } from "../../../../../runner/types";
 
-const RUNNER_URL = process.env.RUNNER_URL || "http://127.0.0.1:4000";
 const RUNNER_SECRET =
   process.env.RUNNER_SECRET || process.env.BETTER_AUTH_SECRET || "codelab-runner-dev-secret";
 
@@ -34,9 +34,14 @@ export async function GET(request: NextRequest) {
     }
 
     // Query runner service for active execution in this project
+    const runnerUrl = getRunnerUrl();
+    if (!runnerUrl) {
+      return NextResponse.json({ ok: true, active: null });
+    }
+
     let runnerRes: Response;
     try {
-      runnerRes = await fetch(`${RUNNER_URL}/project/${encodeURIComponent(projectId)}/active`, {
+      runnerRes = await fetch(`${runnerUrl}/project/${encodeURIComponent(projectId)}/active`, {
         method: "GET",
         headers: {
           "X-Runner-Secret": RUNNER_SECRET,

@@ -290,7 +290,16 @@ export function createCollabServer(options: CollabServerOptions) {
 
     async onUpgrade({ request, socket }) {
       const origin = request.headers.origin;
-      if (origin && !allowedOrigins.includes(origin)) {
+      const originMatches = (o: string) =>
+        allowedOrigins.some((pattern) => {
+          if (pattern === o) return true;
+          if (pattern.includes("*")) {
+            const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]+");
+            return new RegExp(`^${escaped}$`).test(o);
+          }
+          return false;
+        });
+      if (origin && !originMatches(origin)) {
         // Origins aren't secret; naming it makes the fix obvious.
         log(`rejected connection from ${JSON.stringify(origin.slice(0, 100))}: not in allowed origins (${allowedOrigins.join(", ")}). Add it to COLLAB_ALLOWED_ORIGINS if it's yours.`);
         socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");

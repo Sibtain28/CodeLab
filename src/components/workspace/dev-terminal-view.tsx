@@ -166,6 +166,19 @@ export function DevTerminalView({
 
     // Establish WebSocket connection
     const wsBase = resolveRunnerWsBaseUrl(runnerWsUrlRef.current);
+    if (!wsBase) {
+      setConnectionStatus("disconnected");
+      onStatusChangeRef.current?.("disconnected");
+      term.writeln(
+        "\r\n\x1b[31m[Runner WebSocket URL is not configured in production. Set RUNNER_URL / NEXT_PUBLIC_RUNNER_WS_URL in Vercel.]\x1b[0m",
+      );
+      return () => {
+        disposed = true;
+        term.dispose();
+        termRef.current = null;
+        fitAddonRef.current = null;
+      };
+    }
     const wsUrl = `${wsBase}/terminal?token=${encodeURIComponent(tokenRef.current)}&sessionId=${encodeURIComponent(sessionId)}`;
 
     setConnectionStatus("connecting");
@@ -282,6 +295,14 @@ export function DevTerminalView({
   const handleReconnect = () => {
     if (!termRef.current) return;
     const wsBase = resolveRunnerWsBaseUrl(runnerWsUrlRef.current);
+    if (!wsBase) {
+      setConnectionStatus("disconnected");
+      onStatusChange?.("disconnected");
+      termRef.current.writeln(
+        "\r\n\x1b[31m[Runner WebSocket URL is not configured in production.]\x1b[0m",
+      );
+      return;
+    }
     const wsUrl = `${wsBase}/terminal?token=${encodeURIComponent(tokenRef.current)}&sessionId=${encodeURIComponent(sessionId)}`;
 
     setConnectionStatus("connecting");

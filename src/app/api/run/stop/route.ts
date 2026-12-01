@@ -1,13 +1,13 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireProjectAccess } from "@/server/dal";
+import { getRunnerUrl } from "@/server/runner-supervisor";
 
 const stopSchema = z.object({
   projectId: z.string().max(64),
   executionId: z.string().max(128),
 });
 
-const RUNNER_URL = process.env.RUNNER_URL || "http://127.0.0.1:4000";
 const RUNNER_SECRET =
   process.env.RUNNER_SECRET || process.env.BETTER_AUTH_SECRET || "codelab-runner-dev-secret";
 
@@ -40,9 +40,17 @@ export async function POST(request: NextRequest) {
     }
 
     // Forward to runner service with identity and secret
+    const runnerUrl = getRunnerUrl();
+    if (!runnerUrl) {
+      return NextResponse.json(
+        { ok: false, error: "RUNNER_URL is not configured in production." },
+        { status: 503 },
+      );
+    }
+
     let runnerRes: Response;
     try {
-      runnerRes = await fetch(`${RUNNER_URL}/stop`, {
+      runnerRes = await fetch(`${runnerUrl}/stop`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

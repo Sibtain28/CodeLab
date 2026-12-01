@@ -1261,6 +1261,9 @@ export function WorkspaceIDE({
 
       // Connect to interactive WebSocket terminal
       const wsBase = resolveRunnerWsBaseUrl(persistence?.runnerWsUrl);
+      if (!wsBase) {
+        throw new Error("Runner WebSocket URL is not configured in production.");
+      }
       const wsUrl = `${wsBase}/terminal?token=${encodeURIComponent(data.token)}&executionId=${encodeURIComponent(data.executionId)}`;
       const ws = new WebSocket(wsUrl);
       activeSocketRef.current = ws;
@@ -1473,6 +1476,7 @@ export function WorkspaceIDE({
         );
 
         const wsBase = resolveRunnerWsBaseUrl(persistence?.runnerWsUrl);
+        if (!wsBase) return;
         const wsUrl = `${wsBase}/terminal?token=${encodeURIComponent(data.token)}&executionId=${encodeURIComponent(targetRemote.executionId)}`;
         const ws = new WebSocket(wsUrl);
         activeSocketRef.current = ws;
