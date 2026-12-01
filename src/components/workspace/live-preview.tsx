@@ -48,7 +48,7 @@ export function LivePreview({
   // Address bar & navigation state
   const [currentPath, setCurrentPath] = useState("/");
   const [inputPath, setInputPath] = useState("/");
-  const [selectedPort, setSelectedPort] = useState(3000);
+  const [selectedPort, setSelectedPort] = useState(3001);
   const [viewport, setViewport] = useState<ViewportMode>("responsive");
   const [showLogs, setShowLogs] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -56,6 +56,10 @@ export function LivePreview({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const lastStatusRef = useRef<DevServerStatus | null>(null);
+  const customCommandRef = useRef(customCommand);
+  useEffect(() => {
+    customCommandRef.current = customCommand;
+  }, [customCommand]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -66,7 +70,7 @@ export function LivePreview({
       if (res.ok && res.server) {
         setServer(res.server);
         setSelectedPort((prev) => (res.server!.status === "running" ? res.server!.port : prev));
-        if (!customCommand && res.server.command) {
+        if (!customCommandRef.current && res.server.command) {
           setCustomCommand(res.server.command);
         }
         lastStatusRef.current = res.server.status;
@@ -93,7 +97,7 @@ export function LivePreview({
       active = false;
       clearInterval(timer);
     };
-  }, [projectId, customCommand]);
+  }, [projectId]);
 
   // Auto-scroll logs drawer to bottom when logs update
   useEffect(() => {
@@ -183,6 +187,18 @@ export function LivePreview({
 
   const activePort = server?.status === "running" ? server.port : selectedPort;
   const previewUrl = projectId ? `/api/preview/${projectId}/${activePort}${currentPath}` : "";
+  const availablePorts = Array.from(
+    new Set([
+      3001,
+      5173,
+      8000,
+      8080,
+      5000,
+      4200,
+      ...(server?.detectedPorts ?? []).filter((p) => p !== 3000),
+      selectedPort,
+    ]),
+  ).filter((p) => p !== 3000);
 
   return (
     <div className={cn("flex h-full w-full flex-col overflow-hidden bg-canvas text-fg", className)}>
@@ -274,6 +290,25 @@ export function LivePreview({
           >
             <RotateCw className="h-3.5 w-3.5" />
           </button>
+
+          {/* Port switcher */}
+          <select
+            aria-label="Preview port"
+            value={selectedPort}
+            onChange={(e) => {
+              const nextPort = Number(e.target.value);
+              setSelectedPort(nextPort);
+              setRefreshKey((k) => k + 1);
+            }}
+            className="h-6 rounded border border-line bg-canvas px-1.5 font-mono text-[11px] text-fg-muted outline-none hover:border-line-strong focus:border-accent"
+            title="Select preview port"
+          >
+            {availablePorts.map((p) => (
+              <option key={p} value={p}>
+                :{p}
+              </option>
+            ))}
+          </select>
         </div>
 
         {/* Center: Interactive Address Bar */}

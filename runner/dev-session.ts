@@ -98,19 +98,22 @@ export async function ensureProjectDevContainer(projectId: string): Promise<stri
     );
   }
 
-  // Check if container exists and is running (with loopback port bindings for Live Preview)
+  // Check if container exists and is running (with loopback port bindings, writable /home/developer, and >=2GB memory)
   try {
     const { stdout } = await execFileAsync("docker", [
       "inspect",
       "-f",
-      "{{.State.Running}} {{json .HostConfig.PortBindings}}",
+      "{{.State.Running}} {{.HostConfig.Memory}} {{json .HostConfig.PortBindings}} {{json .HostConfig.Tmpfs}}",
       containerName,
     ]);
     const trimmed = stdout.trim();
-    const isRunning = trimmed.startsWith("true");
-    // Check if loopback port bindings exist (at least 3000/tcp mapped); recreate if legacy container lacks ports
+    const parts = trimmed.split(" ");
+    const isRunning = parts[0] === "true";
+    const memoryBytes = Number(parts[1] || "0");
     const hasPortBindings = trimmed.includes("3000/tcp");
-    if (hasPortBindings) {
+    const hasWritableHome = trimmed.includes("uid=1000") && trimmed.includes("size=1g");
+    const hasEnoughMemory = memoryBytes >= 2 * 1024 * 1024 * 1024;
+    if (hasPortBindings && hasWritableHome && hasEnoughMemory) {
       if (isRunning) {
         projectContainers.set(projectId, { containerName });
         return containerName;
@@ -120,7 +123,7 @@ export async function ensureProjectDevContainer(projectId: string): Promise<stri
       projectContainers.set(projectId, { containerName });
       return containerName;
     }
-    // Legacy container without preview port bindings: recreate cleanly (files are safely mounted in repoDir)
+    // Legacy container without preview port bindings, writable /home/developer, or 2GB memory: recreate cleanly
     await execFileAsync("docker", ["rm", "-f", containerName]).catch(() => {});
   } catch {
     // Container does not exist, create it
@@ -138,7 +141,7 @@ export async function ensureProjectDevContainer(projectId: string): Promise<stri
 
   // Bind common development server ports strictly to host loopback ephemeral ports
   // so macOS/Windows Docker VMs can proxy traffic securely via `docker port` without exposing 0.0.0.0.
-  const previewPorts = [3000, 3001, 5173, 5174, 5000, 8000, 8080, 4200, 8888];
+  const previewPorts = [3000, 3001, 3002, 3003, 5173, 5174, 5000, 8000, 8080, 4200, 8888];
   const portArgs = previewPorts.flatMap((p) => ["-p", `127.0.0.1::${p}`]);
 
   // Launch hardened persistent container with sleep / tail as PID 1
@@ -150,18 +153,18 @@ export async function ensureProjectDevContainer(projectId: string): Promise<stri
     "--security-opt",
     "no-new-privileges:true",
     "--memory",
-    "512m",
+    "2g",
     "--memory-swap",
-    "512m",
+    "3g",
     "--cpus",
-    "1.5",
+    "2",
     "--pids-limit",
-    "128",
+    "256",
     ...portArgs,
     "--tmpfs",
-    "/tmp:rw,noexec,nosuid,size=128m",
+    "/tmp:rw,noexec,nosuid,size=512m",
     "--tmpfs",
-    "/home/developer:rw,nosuid,size=128m",
+    "/home/developer:rw,nosuid,uid=1000,gid=1000,mode=0755,size=1g",
     "-v",
     `${repoDir}:/workspace:rw`,
     "-w",
@@ -213,6 +216,12 @@ export async function createDevTerminalSession(params: {
     "-e",
     "TERM=xterm-256color",
     "-e",
+    "HOME=/home/developer",
+    "-e",
+    "npm_config_cache=/home/developer/.npm",
+    "-e",
+    "PORT=3001",
+    "-e",
     `COLUMNS=${cols}`,
     "-e",
     `LINES=${rows}`,
@@ -221,7 +230,7 @@ export async function createDevTerminalSession(params: {
     containerName,
     "/bin/sh",
     "-c",
-    "if command -v bash >/dev/null 2>&1; then exec bash --norc -i; else exec sh -i; fi",
+    "if command -v node >/dev/null 2>&1; then export PORT=$(node -e 'const net=require(\"net\");(async()=>{for(let p=3001;p<=3020;p++){const ok=await new Promise(r=>{const s=net.createServer();s.once(\"error\",()=>r(false));s.listen(p,\"0.0.0.0\",()=>s.close(()=>r(true)));});if(ok){console.log(p);return;}}console.log(3001);})();'); fi; if command -v bash >/dev/null 2>&1; then exec bash --norc -i; else exec sh -i; fi",
   ];
 
   if (hasPtyBridge) {

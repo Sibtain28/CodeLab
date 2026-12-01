@@ -165,6 +165,13 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+.xterm,
+.xterm * {
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  text-rendering: auto;
+}
+
 ::selection {
   background: rgb(38 115 77 / 0.16);
 }

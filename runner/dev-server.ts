@@ -197,6 +197,10 @@ export async function startDevServer(
     "-w",
     "/workspace",
     "-e",
+    "HOME=/home/developer",
+    "-e",
+    "npm_config_cache=/home/developer/.npm",
+    "-e",
     `PORT=${port}`,
     "-e",
     "HOST=0.0.0.0",
@@ -408,21 +412,30 @@ export async function checkAndSyncDevServerStatus(projectId: string): Promise<De
     const openPorts = await detectListeningPorts(containerName);
 
     if (openPorts.length > 0) {
-      for (const p of openPorts) {
+      const webPorts = openPorts.filter((p) => p !== 4000 && p !== 1234);
+      for (const p of webPorts) {
         if (!current.detectedPorts.includes(p)) {
           current.detectedPorts.push(p);
         }
       }
 
-      // If server was stopped or error, but a port is actively open in container (e.g. user ran npm run dev in terminal)
-      if (current.status !== "running") {
-        const matchedPort = openPorts.includes(current.port) ? current.port : openPorts[0];
-        current.port = matchedPort;
-        current.status = "running";
-        const server = managedServers.get(projectId);
-        if (server) {
-          server.port = matchedPort;
-          server.status = "running";
+      if (webPorts.length > 0) {
+        const preferredPorts = [3001, 3002, 3003, 5173, 5174, 8080, 8000, 5000, 4200];
+        const non3000Ports = webPorts.filter((p) => p !== 3000);
+        const candidates = non3000Ports.length > 0 ? non3000Ports : webPorts;
+        const matchedPort =
+          candidates.includes(current.port) && current.port !== 3000
+            ? current.port
+            : preferredPorts.find((p) => candidates.includes(p)) ?? candidates[0];
+
+        if (current.status !== "running" || current.port !== matchedPort) {
+          current.port = matchedPort;
+          current.status = "running";
+          const server = managedServers.get(projectId);
+          if (server) {
+            server.port = matchedPort;
+            server.status = "running";
+          }
         }
       }
     } else if (current.status === "running") {

@@ -139,7 +139,7 @@ export async function signInWithGitHubAction(callbackUrl: string = "/onboarding/
       ok: false,
       configured: false,
       error:
-        "GitHub OAuth is not configured in .env. Please configure GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, or connect using your Personal Access Token.",
+        "GitHub OAuth is not configured in .env. Please add GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET to enable Sign in with GitHub.",
     };
   }
 

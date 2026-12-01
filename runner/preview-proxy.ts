@@ -42,7 +42,9 @@ export async function resolveContainerTarget(
       const match = line.match(/(?:127\.0\.0\.1|0\.0\.0\.0):(\d+)/);
       if (match) {
         const mappedPort = parseInt(match[1], 10);
-        return { host: "127.0.0.1", port: mappedPort };
+        if (await canConnectTcp("127.0.0.1", mappedPort, 300)) {
+          return { host: "127.0.0.1", port: mappedPort };
+        }
       }
     }
   } catch {
@@ -102,6 +104,23 @@ export function transformHtmlForPreview(html: string, prefixPath: string): strin
         }
         return origFetch.call(this, url, init);
       };
+    }
+    // Prevent dev-server HMR WebSockets from connecting to the host IDE port (e.g. :3000) and triggering infinite reload loops
+    if (window.WebSocket) {
+      var OrigWebSocket = window.WebSocket;
+      window.WebSocket = function(url, protocols) {
+        if (typeof url === 'string' && (url.indexOf('webpack-hmr') !== -1 || url.indexOf('turbopack-hmr') !== -1)) {
+          return {
+            readyState: 1,
+            close: function() {},
+            send: function() {},
+            addEventListener: function() {},
+            removeEventListener: function() {},
+          };
+        }
+        return protocols !== undefined ? new OrigWebSocket(url, protocols) : new OrigWebSocket(url);
+      };
+      window.WebSocket.prototype = OrigWebSocket.prototype;
     }
     // Inform parent frame about current location
     function notifyLocation() {
@@ -263,8 +282,10 @@ except Exception as e:
       const contentType = proxyRes.headers["content-type"] || "";
       const isHtml = typeof contentType === "string" && contentType.includes("text/html");
 
-      // Set response headers
+      // Set response headers (strip hop-by-hop headers like transfer-encoding to avoid Content-Length conflicts)
       const resHeaders = { ...proxyRes.headers };
+      delete resHeaders["transfer-encoding"];
+      delete resHeaders["connection"];
 
       // Allow iframe embedding within CodeLab origin
       delete resHeaders["x-frame-options"];

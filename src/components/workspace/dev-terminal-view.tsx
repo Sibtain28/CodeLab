@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import { RotateCw } from "lucide-react";
 
@@ -77,7 +78,7 @@ export function DevTerminalView({
     const term = new XTerm({
       cursorBlink: true,
       cursorStyle: "block",
-      fontFamily: "var(--font-mono, 'Geist Mono', ui-monospace, Menlo, monospace)",
+      fontFamily: "Menlo, Monaco, 'Courier New', monospace",
       fontSize: 12.5,
       lineHeight: 1.45,
       theme: {
@@ -107,10 +108,45 @@ export function DevTerminalView({
       scrollback: 10000,
     });
 
+    let disposed = false;
+
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
     term.open(containerRef.current);
-    fitAddon.fit();
+
+    // Use WebGL renderer for exact character-grid alignment (prevents DOM font-width cursor drift)
+    try {
+      const webglAddon = new WebglAddon();
+      webglAddon.onContextLoss(() => {
+        webglAddon.dispose();
+      });
+      term.loadAddon(webglAddon);
+    } catch {
+      // Fallback to DOM renderer if WebGL is unavailable
+    }
+
+    const safeFit = () => {
+      if (disposed || !containerRef.current) return;
+      if (containerRef.current.clientWidth === 0 || containerRef.current.clientHeight === 0) return;
+      try {
+        fitAddon.fit();
+      } catch {
+        // Ignore fit errors when hidden or disposing
+      }
+    };
+
+    safeFit();
+
+    // Re-fit once web fonts finish loading so xterm character cell width matches rendered glyphs
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (disposed) return;
+        safeFit();
+        try {
+          term.refresh(0, term.rows - 1);
+        } catch {}
+      });
+    }
 
     termRef.current = term;
     fitAddonRef.current = fitAddon;
@@ -118,11 +154,7 @@ export function DevTerminalView({
     onHandleReadyRef.current?.({
       clear: () => term.clear(),
       focus: () => term.focus(),
-      fit: () => {
-        try {
-          fitAddon.fit();
-        } catch {}
-      },
+      fit: safeFit,
       write: (data: string) => term.write(data),
       writeln: (data: string) => term.writeln(data),
     });
@@ -198,8 +230,9 @@ export function DevTerminalView({
     });
 
     const resizeObserver = new ResizeObserver(() => {
+      if (disposed) return;
+      safeFit();
       try {
-        fitAddon.fit();
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
         }
@@ -208,6 +241,7 @@ export function DevTerminalView({
     resizeObserver.observe(containerRef.current);
 
     return () => {
+      disposed = true;
       if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
       resizeObserver.disconnect();
       dataSub.dispose();

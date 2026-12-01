@@ -139,15 +139,22 @@ export function useCollaboration({
   const socketRef = useRef<HocuspocusProviderWebsocket | null>(null);
   const presenceRef = useRef<HocuspocusProvider | null>(null);
   const sessions = useRef(new Map<string, FileSession>());
+  const projectIdRef = useRef(projectId);
   const callbacks = useRef({ onText, onSaved, onFileMutation });
   useEffect(() => {
+    projectIdRef.current = projectId;
     callbacks.current = { onText, onSaved, onFileMutation };
   });
 
-  // Token fetcher shared by all rooms. Failing here makes the server reject
-  // the connection, which surfaces as "denied".
+  // Token fetcher shared by all rooms. Retries once on transient server restart/HMR.
   const token = useRef(async () => {
-    const result = await getCollabToken(projectId).catch(() => null);
+    const pid = projectIdRef.current;
+    if (!pid) return "";
+    let result = await getCollabToken(pid).catch(() => null);
+    if (!result?.ok) {
+      await new Promise((r) => setTimeout(r, 500));
+      result = await getCollabToken(pid).catch(() => null);
+    }
     return result?.ok ? result.token : "";
   });
 

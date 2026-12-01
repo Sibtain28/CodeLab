@@ -18,8 +18,7 @@ import {
   Search,
   Users,
 } from "lucide-react";
-import { GitHubIcon } from "@/components/dashboard/github-dialogs";
-import { ConnectGitHubModal } from "@/components/dashboard/github-dialogs";
+import { ConnectGitHubModal, GitHubIcon } from "@/components/dashboard/github-dialogs";
 import { Button } from "@/components/ui/button";
 import { inputClasses } from "@/components/ui/modal";
 import { cn } from "@/lib/cn";
@@ -71,12 +70,10 @@ export function UserProfileView({
       if (res.ok && res.url) {
         window.location.href = res.url;
       } else {
-        // Fallback to opening the connect modal (which supports PAT or shows OAuth details)
-        setOauthError(res.error || "GitHub OAuth is not configured.");
         setConnectModalOpen(true);
       }
-    } catch (err) {
-      setOauthError(err instanceof Error ? err.message : "Failed to start GitHub sign-in.");
+    } catch {
+      setConnectModalOpen(true);
     } finally {
       setOauthLoading(false);
     }
@@ -231,14 +228,6 @@ export function UserProfileView({
                     <GitHubIcon className="mr-1.5 h-3.5 w-3.5" />
                   )}
                   Sign in with GitHub
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="w-full"
-                  onClick={() => setConnectModalOpen(true)}
-                >
-                  Connect with Token
                 </Button>
                 {oauthError && (
                   <p className="rounded-md bg-danger/[0.06] p-2 text-[11px] leading-relaxed text-danger ring-1 ring-inset ring-danger/20">
@@ -398,19 +387,14 @@ export function UserProfileView({
                       {!profile.connected ? (
                         <div className="space-y-3">
                           <p>Sign in with GitHub to view your GitHub profile and showcase your repositories here.</p>
-                          <div className="flex flex-wrap items-center justify-center gap-2">
-                            <Button size="sm" disabled={oauthLoading} onClick={handleGitHubSignIn}>
-                              {oauthLoading ? (
-                                <LoaderCircle className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <GitHubIcon className="mr-1.5 h-3.5 w-3.5" />
-                              )}
-                              Sign in with GitHub
-                            </Button>
-                            <Button size="sm" variant="secondary" onClick={() => setConnectModalOpen(true)}>
-                              Connect with Token
-                            </Button>
-                          </div>
+                          <Button size="sm" disabled={oauthLoading} onClick={handleGitHubSignIn}>
+                            {oauthLoading ? (
+                              <LoaderCircle className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <GitHubIcon className="mr-1.5 h-3.5 w-3.5" />
+                            )}
+                            Sign in with GitHub
+                          </Button>
                         </div>
                       ) : (
                         <p>No repositories found for this account.</p>
