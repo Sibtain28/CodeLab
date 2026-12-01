@@ -205,6 +205,7 @@ export async function createDevTerminalSession(params: {
   const dockerExecArgs = [
     "exec",
     "-i",
+    ...(hasPtyBridge ? ["-t"] : []),
     "-u",
     "1000:1000",
     "-w",
@@ -215,6 +216,8 @@ export async function createDevTerminalSession(params: {
     `COLUMNS=${cols}`,
     "-e",
     `LINES=${rows}`,
+    "-e",
+    "PS1=\\[\\033[32m\\]codelab\\[\\033[0m\\]:\\[\\033[34m\\]\\w\\[\\033[0m\\]$ ",
     containerName,
     "/bin/sh",
     "-c",
@@ -247,13 +250,6 @@ export async function createDevTerminalSession(params: {
   };
 
   devSessions.set(sessionId, session);
-
-  // Set friendly CodeLab prompt
-  setTimeout(() => {
-    if (child.stdin && !child.stdin.destroyed) {
-      child.stdin.write("export PS1='\\[\\033[32m\\]codelab\\[\\033[0m\\]:\\[\\033[34m\\]\\w\\[\\033[0m\\]$ '\n");
-    }
-  }, 100);
 
   // Stream output to history buffer and attached WebSockets
   const handleOutput = (data: Buffer | string) => {

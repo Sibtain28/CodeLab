@@ -28,7 +28,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { isValidFilePath, isProjectId } from "@/lib/projects";
 import { getAuthenticatedGitArgs, parseGitHubRemoteUrl, sanitizeGitOutput } from "./github";
@@ -223,7 +223,10 @@ export function listFilesRecursively(dir: string, baseDir: string = dir): string
       } else if (stat.isFile()) {
         // Skip large files (>2MB) and compiled binary files from DB sync
         if (stat.size <= 2 * 1024 * 1024 && !isBinaryFile(fullPath)) {
-          files.push(relative(baseDir, fullPath));
+          const relPath = relative(baseDir, fullPath).split(sep).join("/");
+          if (isValidFilePath(relPath)) {
+            files.push(relPath);
+          }
         }
       }
     } catch {
@@ -261,6 +264,7 @@ export async function syncDatabaseToDisk(
   const expectedPaths = new Set<string>();
 
   for (const file of projectFiles) {
+    if (!isValidFilePath(file.path)) continue;
     const filePath = resolveSafeRepoFilePath(repoDir, file.path);
     mkdirSync(dirname(filePath), { recursive: true });
     writeFileSync(filePath, file.content, "utf8");
@@ -293,50 +297,85 @@ export async function syncDiskToDatabase(
   if (!existsSync(repoDir)) return [];
 
   const diskPaths = listFilesRecursively(repoDir);
-  const diskFiles = diskPaths.map((p) => {
+  const diskFiles: { path: string; content: string }[] = [];
+  const validDiskPaths: string[] = [];
+
+  for (const p of diskPaths) {
     const fullPath = join(repoDir, p);
-    const content = readFileSync(fullPath, "utf8");
-    return { path: p, content };
-  });
+    try {
+      const content = readFileSync(fullPath, "utf8");
+      // Postgres UTF-8 TEXT columns reject null bytes; skip any binary-like file
+      if (content.includes("\0")) continue;
+      diskFiles.push({ path: p, content });
+      validDiskPaths.push(p);
+    } catch {
+      // Skip unreadable files
+    }
+  }
 
   try {
     const { getDb } = await import("./db");
     const db = getDb();
 
-    await db.$transaction(
-      async (tx) => {
-        // 1. Delete files not present on disk
-        await tx.projectFile.deleteMany({
-          where: {
-            projectId,
-            path: { notIn: diskPaths.length > 0 ? diskPaths : ["__nonexistent__"] },
-          },
-        });
+    const existing = await db.projectFile.findMany({
+      where: { projectId },
+      select: { path: true, content: true },
+    });
+    const existingMap = new Map(existing.map((f) => [f.path, f.content]));
 
-        // 2. Upsert each file from disk
-        for (const file of diskFiles) {
-          await tx.projectFile.upsert({
+    // 1. Delete files not present on disk
+    const toDelete = existing.filter((f) => !validDiskPaths.includes(f.path)).map((f) => f.path);
+    if (toDelete.length > 0) {
+      await db.projectFile.deleteMany({
+        where: { projectId, path: { in: toDelete } },
+      });
+    }
+
+    // 2. Batch-create new files in chunks of 100
+    const toCreate = diskFiles
+      .filter((f) => !existingMap.has(f.path))
+      .map((f) => ({
+        projectId,
+        path: f.path,
+        content: f.content,
+        updatedById: userId,
+      }));
+
+    for (let i = 0; i < toCreate.length; i += 100) {
+      await db.projectFile.createMany({
+        data: toCreate.slice(i, i + 100),
+        skipDuplicates: true,
+      });
+    }
+
+    // 3. Update only files whose content actually changed (in parallel batches of 20)
+    const toUpdate = diskFiles.filter((f) => {
+      const prev = existingMap.get(f.path);
+      return prev !== undefined && prev !== f.content;
+    });
+
+    for (let i = 0; i < toUpdate.length; i += 20) {
+      await Promise.all(
+        toUpdate.slice(i, i + 20).map((file) =>
+          db.projectFile.update({
             where: { projectId_path: { projectId, path: file.path } },
-            create: {
-              projectId,
-              path: file.path,
-              content: file.content,
-              updatedById: userId,
-            },
-            update: {
+            data: {
               content: file.content,
               version: { increment: 1 },
               updatedById: userId,
             },
-          });
-        }
+          }),
+        ),
+      );
+    }
 
-        await tx.project.update({ where: { id: projectId }, data: { updatedAt: new Date() } });
-      },
-      { maxWait: 15000, timeout: 15000 },
-    );
-  } catch {
-    // Database sync skipped when database is unavailable (e.g. test environment)
+    await db.project.update({ where: { id: projectId }, data: { updatedAt: new Date() } });
+  } catch (err) {
+    // Only skip when DATABASE_URL is not configured (e.g. unit test environment)
+    if (process.env.DATABASE_URL) {
+      console.error("[syncDiskToDatabase] Failed to sync files to database:", err);
+      throw err;
+    }
   }
 
   return diskFiles;

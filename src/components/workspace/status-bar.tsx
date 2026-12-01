@@ -8,6 +8,8 @@ export function StatusBar({
   persisted = false,
   live = null,
   branch,
+  onToggleGit,
+  gitActive = false,
   errors,
   warnings,
   onShowProblems,
@@ -22,6 +24,8 @@ export function StatusBar({
   /** Live collaboration state, when enabled. */
   live?: { status: "connecting" | "connected" | "offline" | "denied"; others: number; detail?: string } | null;
   branch: string;
+  onToggleGit?: () => void;
+  gitActive?: boolean;
   errors: number;
   warnings: number;
   onShowProblems: () => void;
@@ -34,13 +38,23 @@ export function StatusBar({
 }) {
   return (
     <footer className="flex h-[26px] shrink-0 items-center gap-1 border-t border-line bg-sunken px-1.5 text-[11.5px] text-fg-subtle">
-      <span className="flex items-center gap-1.5 px-1.5">
+      <button
+        type="button"
+        onClick={onToggleGit}
+        title="Source Control (⌘⇧G)"
+        aria-label="Toggle Source Control"
+        aria-pressed={gitActive}
+        className={cn(
+          "flex h-[22px] items-center gap-1.5 rounded px-1.5 transition-colors duration-150 hover:bg-hover hover:text-fg",
+          gitActive && "bg-hover text-fg font-medium",
+        )}
+      >
         <GitBranch className="h-3 w-3" />
         <span className="font-mono text-[11px]">
           {branch}
           {dirtyCount > 0 && <span className="text-fg-faint">*</span>}
         </span>
-      </span>
+      </button>
       <button
         type="button"
         onClick={onShowProblems}

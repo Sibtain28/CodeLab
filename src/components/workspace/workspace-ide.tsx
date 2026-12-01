@@ -1803,19 +1803,6 @@ export function WorkspaceIDE({
           <Search className="h-3.5 w-3.5" />
           <span>Search</span>
         </button>
-        <button
-          type="button"
-          onClick={() => setSidebarView("git")}
-          className={cn(
-            "flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
-            sidebarView === "git"
-              ? "bg-raised text-fg shadow-xs"
-              : "text-fg-subtle hover:bg-hover hover:text-fg",
-          )}
-        >
-          <GitBranch className="h-3.5 w-3.5" />
-          <span>Source Control</span>
-        </button>
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden">
@@ -1824,6 +1811,25 @@ export function WorkspaceIDE({
           : sidebarView === "search"
             ? searchPanel
             : sourceControlPanel}
+      </div>
+
+      {/* Bottom-left Activity Bar */}
+      <div className="flex h-9 shrink-0 items-center justify-between border-t border-line bg-panel/30 px-2 gap-1">
+        <button
+          type="button"
+          onClick={() => setSidebarView(sidebarView === "git" ? "explorer" : "git")}
+          title="Source Control (⌘⇧G)"
+          aria-pressed={sidebarView === "git"}
+          className={cn(
+            "flex w-full items-center gap-2 rounded-[5px] px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+            sidebarView === "git"
+              ? "bg-raised text-fg shadow-xs"
+              : "text-fg-subtle hover:bg-hover hover:text-fg",
+          )}
+        >
+          <GitBranch className="h-3.5 w-3.5 shrink-0" />
+          <span>Source Control</span>
+        </button>
       </div>
     </div>
   );
@@ -2188,6 +2194,8 @@ export function WorkspaceIDE({
             : null
         }
         branch={workspace.branch}
+        gitActive={explorerVisible && sidebarView === "git"}
+        onToggleGit={toggleGit}
         errors={errors}
         warnings={warnings}
         onShowProblems={() => {

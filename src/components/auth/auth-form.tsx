@@ -64,7 +64,7 @@ export function AuthForm({
         ) : (
           <GitHubIcon className="h-4 w-4 text-fg" />
         )}
-        <span>Continue with GitHub</span>
+        <span>Sign in with GitHub</span>
       </Button>
 
       {gitHubError && (

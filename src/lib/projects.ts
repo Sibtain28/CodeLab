@@ -39,7 +39,7 @@ export function isProjectId(value: unknown): value is string {
  * Letters, digits, `.`, `_`, `-` per segment.
  */
 export const FILE_PATH_MAX = 200;
-export const SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,64}$/;
+export const SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9._\-()\[\]@+,~=]{1,64}$/;
 export function isValidFilePath(path: string) {
   if (!path || path.length > FILE_PATH_MAX) return false;
   return path.split("/").every((s) => SEGMENT.test(s));
